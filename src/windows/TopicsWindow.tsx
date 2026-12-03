@@ -5,9 +5,15 @@ import { formatMinutes, lastNDays, uid } from '../lib/date'
 import { TOPIC_COLORS } from '../lib/palette'
 import { useTopicFilter } from '../topics/context'
 
-/** Tópicos ligam tudo: aqui você vê o que está vinculado a cada um. */
+/**
+ * Tópicos ligam tudo: visual compacto em grade para caber perfeitamente
+ * abaixo de Hábitos, com troca rápida de cor (que também atualiza a cor dos
+ * hábitos vinculados) e filtro global com 1 clique.
+ */
 export default function TopicsWindow() {
   const [name, setName] = useState('')
+  const [color, setColor] = useState(TOPIC_COLORS[0])
+  const [pickerId, setPickerId] = useState<string | null>(null)
   const filter = useTopicFilter()
 
   const data = useLiveQuery(async () => {
@@ -33,77 +39,140 @@ export default function TopicsWindow() {
   async function add(e: React.FormEvent) {
     e.preventDefault()
     if (!name.trim()) return
-    const count = await db.topics.count()
-    await db.topics.add({ id: uid(), name: name.trim(), color: TOPIC_COLORS[count % TOPIC_COLORS.length], createdAt: Date.now() })
+    const nextColor = color || TOPIC_COLORS[(data?.length ?? 0) % TOPIC_COLORS.length]
+    await db.topics.add({ id: uid(), name: name.trim(), color: nextColor, createdAt: Date.now() })
     setName('')
+    setColor(TOPIC_COLORS[((data?.length ?? 0) + 1) % TOPIC_COLORS.length])
+  }
+
+  async function changeTopicColor(topicId: string, nextColor: string) {
+    await db.transaction('rw', db.topics, db.habits, async () => {
+      await db.topics.update(topicId, { color: nextColor })
+      await db.habits.where('topicId').equals(topicId).modify({ color: nextColor })
+    })
+    setPickerId(null)
+  }
+
+  async function renameTopic(topicId: string, currentName: string) {
+    const next = prompt('Renomear tópico:', currentName)?.trim()
+    if (next && next !== currentName) {
+      await db.topics.update(topicId, { name: next })
+    }
   }
 
   async function remove(id: string, topicName: string) {
     if (!confirm(`Excluir o tópico "${topicName}"? Os itens vinculados ficam, mas sem tópico.`)) return
     await db.transaction('rw', [db.topics, db.habits, db.notes, db.bullets, db.focusSessions], async () => {
       await db.topics.delete(id)
-      for (const name of ['habits', 'notes', 'bullets', 'focusSessions']) {
-        await db.table(name).where('topicId').equals(id).modify({ topicId: undefined })
+      for (const table of ['habits', 'notes', 'bullets', 'focusSessions']) {
+        await db.table(table).where('topicId').equals(id).modify({ topicId: undefined })
       }
     })
   }
 
   return (
     <div className="stack">
-      <form className="row" onSubmit={add}>
-        <input placeholder="Novo tópico (ex.: Inglês, Trabalho, Saúde)" value={name} onChange={(e) => setName(e.target.value)} />
-        <button type="submit">Criar</button>
+      <form className="row tight" onSubmit={add}>
+        <div className="color-dots">
+          {TOPIC_COLORS.map((c) => (
+            <button
+              key={c}
+              type="button"
+              className={`color-swatch ${color === c ? 'selected' : ''}`}
+              style={{ background: c }}
+              onClick={() => setColor(c)}
+              title="Escolher cor"
+            />
+          ))}
+        </div>
+        <input
+          placeholder="Novo tópico (ex.: Inglês, Saúde)…"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+        />
+        <button type="submit" className="primary">
+          + Criar
+        </button>
       </form>
 
-      <ul className="plain topics">
-        {data?.map(({ topic, habits, notes, openTasks, focusSec }) => (
-          <li
-            key={topic.id}
-            className={`topic-card ${filter.topicId === topic.id ? 'active' : ''}`}
-            style={filter.topicId === topic.id ? { borderColor: topic.color } : undefined}
-          >
-            <div className="row between">
-              <strong className="row tight">
-                <span className="dot lg" style={{ background: topic.color }} />
-                <input
-                  className="inline-input"
-                  defaultValue={topic.name}
-                  onBlur={(e) => e.target.value.trim() && db.topics.update(topic.id, { name: e.target.value.trim() })}
-                />
-              </strong>
-              <span className="row tight">
-                <select
-                  value={topic.color}
-                  onChange={(e) => db.topics.update(topic.id, { color: e.target.value })}
-                  title="Cor"
-                  style={{ color: topic.color }}
-                >
-                  {TOPIC_COLORS.map((c, i) => (
-                    <option key={c} value={c} style={{ color: c }}>
-                      ● cor {i + 1}
-                    </option>
+      <div className="topics-grid">
+        {data?.map(({ topic, habits, notes, openTasks, focusSec }) => {
+          const isFiltered = filter.topicId === topic.id
+          return (
+            <div
+              key={topic.id}
+              className={`topic-pill-card ${isFiltered ? 'active' : ''}`}
+              style={isFiltered ? { borderColor: topic.color } : undefined}
+            >
+              <div className="row between">
+                <div className="row tight" style={{ minWidth: 0, flex: 1 }}>
+                  <button
+                    type="button"
+                    className="color-swatch"
+                    style={{ background: topic.color }}
+                    title="Mudar cor do tópico"
+                    onClick={() => setPickerId(pickerId === topic.id ? null : topic.id)}
+                  />
+                  <button
+                    type="button"
+                    className="topic-name-btn"
+                    onClick={() => filter.toggle(topic.id)}
+                    onDoubleClick={() => void renameTopic(topic.id, topic.name)}
+                    title="Clique: filtrar tudo por este tópico · Clique duplo: renomear"
+                  >
+                    {topic.name}
+                  </button>
+                </div>
+                <span className="row tight">
+                  <button
+                    type="button"
+                    className="icon-btn ghost"
+                    title="Renomear"
+                    onClick={() => void renameTopic(topic.id, topic.name)}
+                  >
+                    ✎
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn ghost"
+                    title="Excluir tópico"
+                    onClick={() => void remove(topic.id, topic.name)}
+                  >
+                    ✕
+                  </button>
+                </span>
+              </div>
+
+              {pickerId === topic.id && (
+                <div className="color-dots" style={{ marginTop: 4 }}>
+                  {TOPIC_COLORS.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      className={`color-swatch ${topic.color === c ? 'selected' : ''}`}
+                      style={{ background: c }}
+                      onClick={() => void changeTopicColor(topic.id, c)}
+                    />
                   ))}
-                </select>
-                <button
-                  className={filter.topicId === topic.id ? 'chip active' : 'chip'}
-                  title={filter.topicId === topic.id ? 'Tirar o filtro' : 'Mostrar só este tópico em todas as janelas'}
-                  onClick={() => filter.toggle(topic.id)}
-                >
-                  {filter.topicId === topic.id ? '✓ Filtrando' : 'Filtrar'}
-                </button>
-                <button className="icon-btn ghost" title="Excluir tópico" onClick={() => remove(topic.id, topic.name)}>
-                  ✕
-                </button>
-              </span>
+                </div>
+              )}
+
+              <div className="topic-badges" onClick={() => filter.toggle(topic.id)}>
+                {habits > 0 && <span title="Hábitos ativos">✔ {habits}</span>}
+                {openTasks > 0 && <span title="Tarefas abertas">• {openTasks}</span>}
+                {notes > 0 && <span title="Notas">✎ {notes}</span>}
+                {focusSec > 0 && <span title="Foco nos últimos 30 dias">⏱ {formatMinutes(focusSec)}</span>}
+                {habits === 0 && openTasks === 0 && notes === 0 && focusSec === 0 && (
+                  <span className="muted">Sem itens ainda</span>
+                )}
+              </div>
             </div>
-            <div className="muted small">
-              {formatMinutes(focusSec)} de foco (30d) · {habits} hábito(s) · {notes} nota(s) · {openTasks} tarefa(s) aberta(s)
-            </div>
-          </li>
-        ))}
-      </ul>
+          )
+        })}
+      </div>
+
       {data?.length === 0 && (
-        <p className="muted">Crie tópicos para conectar hábitos, notas, tarefas e sessões de foco.</p>
+        <p className="muted small">Crie tópicos para organizar e filtrar hábitos, tarefas, notas e foco.</p>
       )}
     </div>
   )

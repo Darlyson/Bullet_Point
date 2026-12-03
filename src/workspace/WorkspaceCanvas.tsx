@@ -1,8 +1,22 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react'
+import { memo, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import ReactGridLayout, { useContainerWidth, verticalCompactor, type Layout, type LayoutItem } from 'react-grid-layout'
 import { db, type GridItem, type WindowInstance, type Workspace } from '../db/db'
-import { createFreeCompactor, GRID_COLS, hasOverlap, organizeWorkspace, removeWindow } from '../lib/workspaces'
+import {
+  clampWindowMaxSize,
+  createFreeCompactor,
+  GRID_COLS,
+  GRID_ROWS,
+  hasOverlap,
+  organizeWorkspace,
+  removeWindow,
+} from '../lib/workspaces'
 import { WINDOW_TYPES } from '../windows/registry'
+import { useSoftScroll } from '../lib/useSoftScroll'
+
+const MARGIN_X = 8
+const MARGIN_Y = 8
+const PAD_X = 10
+const PAD_Y = 10
 
 /**
  * Conteúdo de uma janela. Memoizado: arrastar, redimensionar ou maximizar
@@ -17,7 +31,14 @@ const WindowBody = memo(function WindowBody({
 }) {
   const Comp = WINDOW_TYPES[win.kind].component
   const set = useCallback((p: Record<string, unknown>) => setConfig(win.id, p), [setConfig, win.id])
-  return <Comp win={win} setConfig={set} />
+  const scrollRef = useSoftScroll<HTMLDivElement>(18)
+  return (
+    <div ref={scrollRef} className="win-body">
+      <Suspense fallback={<div className="muted">Carregando…</div>}>
+        <Comp win={win} setConfig={set} />
+      </Suspense>
+    </div>
+  )
 }, sameWindow)
 
 // O banco devolve objetos novos a cada gravação do layout; compara pelo conteúdo.
@@ -34,19 +55,37 @@ function sameWindow(
 }
 
 /**
- * A "mesa" do app: cada janela pode ser arrastada pelo título e
- * redimensionada pelas bordas. Tudo encaixa numa grade de 24 colunas.
+ * A "mesa" do app:
+ * - Cada janela pode ter no máximo a altura de 1 tela (maxH = 28 linhas).
+ * - Se todas as janelas couberem dentro da altura da tela (<= 28 linhas),
+ *   preenchem a tela exata SEM barra de rolagem lateral.
+ * - Se o usuário empilhar janelas ultrapassando a altura da tela (> 28 linhas),
+ *   a barra de rolagem vertical é ativada normalmente.
  */
 export default function WorkspaceCanvas({ ws }: { ws: Workspace }) {
   const { width, containerRef, mounted } = useContainerWidth()
+  const [canvasHeight, setCanvasHeight] = useState(() => window.innerHeight - 46)
   const [interacting, setInteracting] = useState(false)
   const [maxId, setMaxId] = useState<string | null>(null)
   const [resizingApp, setResizingApp] = useState(false)
 
-  // Layout salvo com janelas sobrepostas (ex.: de versões antigas)? Arruma ao abrir.
+  // Layout salvo com janelas sobrepostas? Arruma ao abrir.
   useEffect(() => {
     if (hasOverlap(ws.layout)) void organizeWorkspace(ws)
   }, [ws])
+
+  // Mede a altura exata da mesa para que 28 linhas = 100% da altura visível da tela.
+  useEffect(() => {
+    const el = containerRef.current
+    if (!el) return
+    const updateHeight = () => {
+      if (el.clientHeight > 0) setCanvasHeight(el.clientHeight)
+    }
+    updateHeight()
+    const ro = new ResizeObserver(updateHeight)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [containerRef, mounted])
 
   // Enquanto o app (janela do Windows) muda de tamanho, desliga as animações.
   useEffect(() => {
@@ -63,9 +102,20 @@ export default function WorkspaceCanvas({ ws }: { ws: Workspace }) {
     }
   }, [])
 
+  const rowHeight = useMemo(() => {
+    const usable = canvasHeight - 2 * PAD_Y - (GRID_ROWS - 1) * MARGIN_Y - 2
+    return Math.max(14, usable / GRID_ROWS)
+  }, [canvasHeight])
+
+  const layoutWithMaxH = useMemo(() => clampWindowMaxSize(ws.layout), [ws.layout])
+  const maxBottom = useMemo(() => layoutWithMaxH.reduce((m, l) => Math.max(m, l.y + l.h), 0), [layoutWithMaxH])
+  const needsScroll = maxBottom > GRID_ROWS
+
   const onLayoutChange = useCallback(
     (layout: Layout) => {
-      const next: GridItem[] = layout.map(({ i, x, y, w, h, minW, minH }) => ({ i, x, y, w, h, minW, minH }))
+      const next: GridItem[] = clampWindowMaxSize(
+        layout.map(({ i, x, y, w, h, minW, minH }) => ({ i, x, y, w, h, minW, minH })),
+      )
       if (JSON.stringify(next) !== JSON.stringify(ws.layout)) {
         void db.workspaces.update(ws.id, { layout: next })
       }
@@ -73,8 +123,6 @@ export default function WorkspaceCanvas({ ws }: { ws: Workspace }) {
     [ws.id, ws.layout],
   )
 
-  // Estável (não muda a cada render) e lê o estado atual do banco, para duas
-  // mudanças rápidas seguidas não sobrescreverem uma à outra.
   const wsId = ws.id
   const setConfig = useCallback(
     (id: string, patch: Record<string, unknown>) =>
@@ -88,7 +136,6 @@ export default function WorkspaceCanvas({ ws }: { ws: Workspace }) {
     [wsId],
   )
 
-  // Um por mesa: guarda as posições do início do arraste.
   const free = useMemo(() => createFreeCompactor(), [])
 
   const start = (layout: Layout, item: LayoutItem | null) => {
@@ -103,7 +150,7 @@ export default function WorkspaceCanvas({ ws }: { ws: Workspace }) {
   return (
     <div
       ref={containerRef}
-      className={`canvas ${interacting ? 'interacting' : ''} ${ws.locked ? 'locked' : ''} ${resizingApp || !mounted ? 'no-anim' : ''}`}
+      className={`canvas ${needsScroll ? 'scrollable' : ''} ${interacting ? 'interacting' : ''} ${ws.locked ? 'locked' : ''} ${resizingApp || !mounted ? 'no-anim' : ''}`}
     >
       {ws.windows.length === 0 && (
         <div className="canvas-empty">
@@ -113,8 +160,13 @@ export default function WorkspaceCanvas({ ws }: { ws: Workspace }) {
       {mounted && (
         <ReactGridLayout
           width={width}
-          layout={ws.layout}
-          gridConfig={{ cols: GRID_COLS, rowHeight: 24, margin: [10, 10], containerPadding: [12, 12] }}
+          layout={layoutWithMaxH}
+          gridConfig={{
+            cols: GRID_COLS,
+            rowHeight,
+            margin: [MARGIN_X, MARGIN_Y],
+            containerPadding: [PAD_X, PAD_Y],
+          }}
           dragConfig={{ enabled: !ws.locked, handle: '.win-header', cancel: '.no-drag' }}
           resizeConfig={{ enabled: !ws.locked, handles: ['se', 'e', 's', 'w'] }}
           compactor={ws.snap === 'auto' ? verticalCompactor : free.compactor}
@@ -152,9 +204,7 @@ export default function WorkspaceCanvas({ ws }: { ws: Workspace }) {
                     </button>
                   </span>
                 </header>
-                <div className="win-body">
-                  <WindowBody win={w} setConfig={setConfig} />
-                </div>
+                <WindowBody win={w} setConfig={setConfig} />
               </div>
             )
           })}

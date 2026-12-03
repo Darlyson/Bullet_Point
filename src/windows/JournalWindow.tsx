@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, type Bullet, type BulletStatus, type BulletType } from '../db/db'
-import { addDays, dateLong, timeLabel, toISODate, uid } from '../lib/date'
+import { addDays, dateLong, onSelectJournalDate, timeLabel, toISODate, uid } from '../lib/date'
 import { migrateBullet } from '../lib/actions'
 import { TopicSelect, TopicTag, useTopics } from '../components/topics'
 import { inTopic, useTopicFilter } from '../topics/context'
@@ -39,7 +39,7 @@ const NEXT_STATUS: Record<BulletStatus, BulletStatus> = {
 export default function JournalWindow({ win, setConfig }: WindowProps) {
   const today = toISODate()
   const date = (win.config?.date as string) ?? today
-  const setDate = (d: string) => setConfig({ date: d === today ? undefined : d })
+  const setDate = (d: string) => setConfig({ date: !d || d === today ? undefined : d })
   const { byId } = useTopics()
 
   const [text, setText] = useState('')
@@ -51,6 +51,13 @@ export default function JournalWindow({ win, setConfig }: WindowProps) {
   const [time, setTime] = useState('')
   const [endTime, setEndTime] = useState('')
   const [editing, setEditing] = useState<string | null>(null)
+
+  // Quando o usuário clica num dia na janela de Calendário, o Diário acompanha.
+  useEffect(() => {
+    return onSelectJournalDate((iso) => {
+      setConfig({ date: iso === today ? undefined : iso })
+    })
+  }, [setConfig, today])
 
   const bullets = useLiveQuery(
     async () =>
@@ -92,13 +99,27 @@ export default function JournalWindow({ win, setConfig }: WindowProps) {
   return (
     <div className="stack">
       <div className="row between">
-        <button className="ghost" onClick={() => setDate(addDays(date, -1))}>
+        <button className="ghost" onClick={() => setDate(addDays(date, -1))} title="Dia anterior">
           ‹
         </button>
-        <button className="ghost cap" onClick={() => setDate(today)} title="Ir para hoje">
-          {dateLong(date)}
-        </button>
-        <button className="ghost" onClick={() => setDate(addDays(date, 1))}>
+        <div className="row tight">
+          <button className="ghost cap" onClick={() => setDate(today)} title="Clique para voltar para hoje">
+            {dateLong(date)}
+          </button>
+          <input
+            type="date"
+            className="date-jump"
+            value={date}
+            onChange={(e) => e.target.value && setDate(e.target.value)}
+            title="Pular para qualquer data"
+          />
+          {date !== today && (
+            <button className="chip" onClick={() => setDate(today)} title="Ir para hoje">
+              Hoje
+            </button>
+          )}
+        </div>
+        <button className="ghost" onClick={() => setDate(addDays(date, 1))} title="Próximo dia">
           ›
         </button>
       </div>
@@ -134,19 +155,22 @@ export default function JournalWindow({ win, setConfig }: WindowProps) {
                     G
                   </span>
                 )}
+                <TopicTag topic={b.topicId ? byId.get(b.topicId) : undefined} />
+                <span className="actions">
+                  <button className="icon-btn ghost" title="Editar" onClick={() => setEditing(b.id)}>
+                    ✎
+                  </button>
+                  {b.type === 'task' && b.status === 'open' && (
+                    <button className="icon-btn ghost" title="Migrar para amanhã" onClick={() => migrateBullet(b, addDays(date, 1))}>
+                      &gt;
+                    </button>
+                  )}
+                  <button className="icon-btn ghost" title="Excluir" onClick={() => db.bullets.delete(b.id)}>
+                    ✕
+                  </button>
+                </span>
               </>
             )}
-            <TopicTag topic={b.topicId ? byId.get(b.topicId) : undefined} />
-            <span className="actions">
-              {b.type === 'task' && b.status === 'open' && (
-                <button className="icon-btn ghost" title="Migrar para amanhã" onClick={() => migrateBullet(b, addDays(date, 1))}>
-                  &gt;
-                </button>
-              )}
-              <button className="icon-btn ghost" title="Excluir" onClick={() => db.bullets.delete(b.id)}>
-                ✕
-              </button>
-            </span>
           </li>
         ))}
       </ul>
@@ -175,19 +199,28 @@ export default function JournalWindow({ win, setConfig }: WindowProps) {
   )
 }
 
-/** Edição no lugar (clique duplo no texto): texto e, para eventos, horário. Enter salva, Esc cancela. */
+/**
+ * Edição completa no lugar (clique duplo no texto ou botão ✎):
+ * permite mudar tipo (•/○/–), texto, horário, data e tópico. Enter salva, Esc cancela.
+ */
 function BulletEdit({ bullet, onDone }: { bullet: Bullet; onDone: () => void }) {
+  const [type, setType] = useState<BulletType>(bullet.type)
   const [text, setText] = useState(bullet.text)
+  const [date, setDate] = useState(bullet.date)
+  const [topicId, setTopicId] = useState(bullet.topicId ?? '')
   const [time, setTime] = useState(bullet.time ?? '')
   const [endTime, setEndTime] = useState(bullet.endTime ?? '')
 
   async function save(e: React.FormEvent) {
     e.preventDefault()
     if (!text.trim()) return
-    const patch: Partial<Bullet> = { text: text.trim() }
-    if (bullet.type === 'event') {
-      patch.time = time || undefined
-      patch.endTime = time && endTime > time ? endTime : undefined
+    const patch: Partial<Bullet> = {
+      type,
+      text: text.trim(),
+      date: date || bullet.date,
+      topicId: topicId || undefined,
+      time: type === 'event' && time ? time : undefined,
+      endTime: type === 'event' && time && endTime > time ? endTime : undefined,
     }
     await db.bullets.update(bullet.id, patch)
     onDone()
@@ -201,15 +234,25 @@ function BulletEdit({ bullet, onDone }: { bullet: Bullet; onDone: () => void }) 
         if (e.key === 'Escape') onDone()
       }}
     >
+      <select value={type} onChange={(e) => setType(e.target.value as BulletType)} title="Tipo">
+        <option value="task">•</option>
+        <option value="event">○</option>
+        <option value="note">–</option>
+      </select>
       <input autoFocus value={text} onChange={(e) => setText(e.target.value)} />
-      {bullet.type === 'event' && (
+      {type === 'event' && (
         <>
           <input type="time" value={time} onChange={(e) => setTime(e.target.value)} title="Início (vazio: dia inteiro)" />
           {time && <input type="time" value={endTime} onChange={(e) => setEndTime(e.target.value)} title="Fim (opcional)" />}
         </>
       )}
+      <input type="date" className="date-jump" value={date} onChange={(e) => setDate(e.target.value)} title="Data" />
+      <TopicSelect value={topicId} onChange={setTopicId} />
       <button type="submit" className="icon-btn" title="Salvar (Enter)">
         ✓
+      </button>
+      <button type="button" className="icon-btn ghost" title="Cancelar (Esc)" onClick={onDone}>
+        ✕
       </button>
     </form>
   )

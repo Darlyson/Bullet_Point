@@ -26,6 +26,9 @@ pub fn run() {
       .invoke_handler(tauri::generate_handler![
         desktop::set_focus_status,
         desktop::shortcut_status,
+        desktop::should_start_hidden,
+        desktop::autostart_status,
+        desktop::set_autostart,
         google::google_connect,
         google::google_access_token,
         google::google_status,
@@ -45,13 +48,20 @@ pub fn run() {
       }
 
       // A janela começa escondida (tauri.conf.json → visible: false) e o
-      // front-end a mostra assim que desenha a primeira tela. Garantia: se
-      // por algum motivo isso não acontecer, mostra depois de 3 segundos.
-      if let Some(window) = app.get_webview_window("main") {
-        std::thread::spawn(move || {
-          std::thread::sleep(Duration::from_secs(3));
-          let _ = window.show();
-        });
+      // front-end a mostra assim que desenha a primeira tela (a menos que o
+      // app tenha sido iniciado com --minimized junto com o Windows).
+      #[cfg(desktop)]
+      let start_hidden = desktop::started_minimized();
+      #[cfg(not(desktop))]
+      let start_hidden = false;
+
+      if !start_hidden {
+        if let Some(window) = app.get_webview_window("main") {
+          std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(3));
+            let _ = window.show();
+          });
+        }
       }
 
       #[cfg(desktop)]

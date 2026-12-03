@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { db, type WindowKind, type Workspace } from '../db/db'
-import { addWindow, createWorkspace, organizeWorkspace } from '../lib/workspaces'
+import { addWindow, createWorkspace, organizeWorkspace, resetWorkspaceToDefault } from '../lib/workspaces'
 import { WINDOW_TYPES } from '../windows/registry'
 import { useFocus } from '../focus/FocusContext'
 import { formatDuration } from '../lib/date'
@@ -231,6 +231,21 @@ export default function TopBar({ workspaces, active, onSelect }: Props) {
                 <span>
                   <strong>Importar backup</strong>
                   <small>Substitui os dados atuais</small>
+                </span>
+              </button>
+              <button
+                disabled={active.locked}
+                onClick={() => {
+                  setMenu(null)
+                  if (confirm(`Restaurar as janelas e posições padrão do espaço "${active.name}"?`)) {
+                    void resetWorkspaceToDefault(active)
+                  }
+                }}
+              >
+                <span className="win-icon">↺</span>
+                <span>
+                  <strong>Restaurar layout padrão</strong>
+                  <small>Volta as janelas da aba "{active.name}" ao padrão</small>
                 </span>
               </button>
               <ShortcutList />

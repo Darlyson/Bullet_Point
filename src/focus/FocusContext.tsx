@@ -1,20 +1,24 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { db } from '../db/db'
 import { toISODate, uid } from '../lib/date'
+import { getDefaultYouTubeUrl } from '../lib/youtube'
 
 /**
  * Estado global do foco. Fica fora das janelas para que o cronômetro
  * continue rodando mesmo se você fechar/mover a janela, e para que a
- * janela do YouTube e a de Foco compartilhem o mesmo vídeo e tópico.
+ * janela do YouTube e a de Foco compartilhem o mesmo vídeo, tópico e tarefa.
  */
 export interface FocusState {
   status: 'idle' | 'running' | 'paused'
   sessionStart: number | null
   runStart: number | null
   accumulated: number
-  mode: 'stopwatch' | 'pomodoro'
+  mode: 'stopwatch' | 'pomodoro' | 'break'
   pomodoroMin: number
+  breakMin: number
   topicId: string
+  taskId: string
+  completeTaskOnFinish: boolean
   label: string
   youtubeUrl: string
 }
@@ -26,7 +30,10 @@ const INITIAL: FocusState = {
   accumulated: 0,
   mode: 'stopwatch',
   pomodoroMin: 25,
+  breakMin: 5,
   topicId: '',
+  taskId: '',
+  completeTaskOnFinish: true,
   label: '',
   youtubeUrl: '',
 }
@@ -37,7 +44,7 @@ const MIN_SAVE_SEC = 10
 interface FocusApi {
   state: FocusState
   elapsed: number
-  /** Segundos restantes no pomodoro (null no modo cronômetro) */
+  /** Segundos restantes no pomodoro ou pausa (null no modo cronômetro) */
   remaining: number | null
   update: (patch: Partial<FocusState>) => void
   start: () => void
@@ -51,9 +58,11 @@ const FocusCtx = createContext<FocusApi | null>(null)
 function load(): FocusState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
-    return raw ? { ...INITIAL, ...JSON.parse(raw) } : INITIAL
+    const parsed = raw ? { ...INITIAL, ...JSON.parse(raw) } : { ...INITIAL }
+    if (!parsed.youtubeUrl) parsed.youtubeUrl = getDefaultYouTubeUrl()
+    return parsed
   } catch {
-    return INITIAL
+    return { ...INITIAL, youtubeUrl: getDefaultYouTubeUrl() }
   }
 }
 
@@ -90,8 +99,9 @@ export function FocusProvider({ children }: { children: ReactNode }) {
 
   const elapsed =
     state.accumulated + (state.status === 'running' && state.runStart ? (now - state.runStart) / 1000 : 0)
-  const target = state.pomodoroMin * 60
-  const remaining = state.mode === 'pomodoro' ? Math.max(0, target - elapsed) : null
+  const targetMin = state.mode === 'break' ? state.breakMin : state.pomodoroMin
+  const target = targetMin * 60
+  const remaining = state.mode === 'pomodoro' || state.mode === 'break' ? Math.max(0, target - elapsed) : null
 
   const update = useCallback((patch: Partial<FocusState>) => setState((s) => ({ ...s, ...patch })), [])
 
@@ -126,6 +136,10 @@ export function FocusProvider({ children }: { children: ReactNode }) {
     finishing.current = true
     try {
       const s = state
+      if (s.mode === 'break') {
+        setState((prev) => ({ ...reset(prev), mode: 'pomodoro' }))
+        return
+      }
       const total = s.accumulated + (s.status === 'running' && s.runStart ? (Date.now() - s.runStart) / 1000 : 0)
       if (s.sessionStart && total >= MIN_SAVE_SEC) {
         await db.focusSessions.add({
@@ -138,7 +152,10 @@ export function FocusProvider({ children }: { children: ReactNode }) {
           date: toISODate(new Date(s.sessionStart)),
         })
       }
-      setState(reset)
+      if (s.taskId && s.completeTaskOnFinish) {
+        await db.bullets.update(s.taskId, { status: 'done' })
+      }
+      setState((prev) => ({ ...reset(prev), taskId: s.completeTaskOnFinish ? '' : prev.taskId }))
     } finally {
       finishing.current = false
     }
@@ -146,16 +163,20 @@ export function FocusProvider({ children }: { children: ReactNode }) {
 
   const discard = useCallback(() => setState(reset), [])
 
-  // Pomodoro terminou → salva e avisa.
+  // Pomodoro ou Pausa terminou → salva e avisa.
   useEffect(() => {
     if (state.status === 'running' && remaining === 0) {
       beep()
       if ('Notification' in window && Notification.permission === 'granted') {
-        new Notification('Pomodoro concluído!', { body: state.label || 'Hora de uma pausa.' })
+        if (state.mode === 'break') {
+          new Notification('Pausa concluída!', { body: 'Hora de voltar ao foco.' })
+        } else {
+          new Notification('Pomodoro concluído!', { body: state.label || 'Hora de uma pausa.' })
+        }
       }
       void finish()
     }
-  }, [remaining, state.status, state.label, finish])
+  }, [remaining, state.status, state.mode, state.label, finish])
 
   const api = useMemo(
     () => ({ state, elapsed, remaining, update, start, pause, finish, discard }),

@@ -1,6 +1,8 @@
 import { useContext } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, type Topic } from '../db/db'
+import { uid } from '../lib/date'
+import { TOPIC_COLORS } from '../lib/palette'
 import { TopicFilterContext } from '../topics/context'
 
 export function useTopics() {
@@ -11,6 +13,8 @@ export function useTopics() {
   const loaded = list !== undefined
   return { topics, byId, loaded }
 }
+
+const CREATE_TOPIC_VALUE = '__create_topic__'
 
 export function TopicSelect({
   value,
@@ -28,14 +32,35 @@ export function TopicSelect({
   title?: string
 }) {
   const { topics } = useTopics()
+
+  async function handleChange(next: string) {
+    if (next === CREATE_TOPIC_VALUE) {
+      const name = prompt('Nome do novo tópico:')?.trim()
+      if (!name) return
+      const id = uid()
+      const color = TOPIC_COLORS[topics.length % TOPIC_COLORS.length]
+      await db.topics.add({ id, name, color, createdAt: Date.now() })
+      onChange(id)
+      return
+    }
+    onChange(next)
+  }
+
   return (
-    <select className={className} value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} title={title}>
+    <select
+      className={className}
+      value={value}
+      disabled={disabled}
+      onChange={(e) => void handleChange(e.target.value)}
+      title={title}
+    >
       <option value="">{allowAll ? 'Todos os tópicos' : 'Sem tópico'}</option>
       {topics.map((t) => (
         <option key={t.id} value={t.id}>
           {t.name}
         </option>
       ))}
+      {!allowAll && <option value={CREATE_TOPIC_VALUE}>+ Novo tópico…</option>}
     </select>
   )
 }
@@ -51,7 +76,10 @@ export function TopicTag({ topic }: { topic?: Topic }) {
       className={`tag ${active ? 'active' : ''}`}
       style={active ? { borderColor: topic.color } : undefined}
       title={active ? 'Tirar o filtro' : `Filtrar tudo por "${topic.name}"`}
-      onClick={() => filter.toggle(topic.id)}
+      onClick={(e) => {
+        e.stopPropagation()
+        filter.toggle(topic.id)
+      }}
     >
       <span className="dot" style={{ background: topic.color }} />
       {topic.name}

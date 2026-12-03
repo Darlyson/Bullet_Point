@@ -14,13 +14,35 @@ export interface Topic {
   createdAt: number
 }
 
+export type HabitPeriod = 'morning' | 'afternoon' | 'day' | 'night' | 'other'
+
 export interface Habit {
   id: string
   name: string
   topicId?: string
   color: string
-  /** Meta de vezes por semana (1–7) */
+  /** Ícone, emoji ou texto curto (1–2 letras) do hábito */
+  icon?: string
+  /** Seção/período do dia (Manhã, Tarde, Dia, Noite, Outros) */
+  period?: HabitPeriod
+  /** Meta de dias por semana (1–7) */
   targetPerWeek: number
+  /** Objetivo diário: 1 = "Conquiste tudo"; >1 = "Alcance uma certa quantia" (ex.: 2 banhos, 8 copos) */
+  dailyGoal?: number
+  /** Valor mínimo opcional para o dia já contar como concluído (ex.: meta 4 banhos, mínimo 1) */
+  dailyMin?: number
+  /** Incremento por clique no check-in (padrão: 1) */
+  dailyStep?: number
+  /** Unidade da contagem diária (ex.: "Contagem", "Copos", "Minutos", "Páginas") */
+  unit?: string
+  /** Data de início do hábito (YYYY-MM-DD; padrão: dia de criação) */
+  startDate?: string
+  /** Horários de lembrete no formato "HH:MM" (ex.: ["07:00", "18:00"]) */
+  reminders?: string[]
+  /** Dias de meta: 0 = Para sempre, ou 7, 21, 30, 100, 365 */
+  targetDays?: number
+  /** Perguntar pensamento/registro ao concluir check-in */
+  recordEnable?: boolean
   archived: boolean
   createdAt: number
 }
@@ -30,6 +52,10 @@ export interface HabitLog {
   habitId: string
   /** Data local no formato YYYY-MM-DD */
   date: string
+  /** Quantidade concluída no dia (padrão: dailyGoal ou 1) */
+  value?: number
+  /** Pensamento / anotação opcional do check-in no dia */
+  note?: string
 }
 
 export type BulletType = 'task' | 'event' | 'note'
@@ -64,6 +90,7 @@ export interface Note {
   title: string
   content: string
   topicId?: string
+  pinned?: boolean
   createdAt: number
   updatedAt: number
 }
@@ -81,6 +108,7 @@ export interface FocusSession {
 /** Tipos de janela que podem ser colocadas no espaço de trabalho. */
 export type WindowKind =
   | 'today'
+  | 'calendar'
   | 'habits'
   | 'journal'
   | 'notes'
@@ -104,6 +132,7 @@ export interface GridItem {
   h: number
   minW?: number
   minH?: number
+  maxH?: number
 }
 
 /** Um espaço de trabalho = um conjunto de janelas e suas posições na grade. */

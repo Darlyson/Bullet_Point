@@ -6,6 +6,8 @@ import { TopicSelect, useTopics } from '../components/topics'
 import { inTopic, useTopicFilter } from '../topics/context'
 import type { WindowProps } from './types'
 
+const CHECK_RE = /^(\s*-\s*\[)([ xX])(\]\s*)(.*)$/
+
 export default function NotesWindow({ win, setConfig }: WindowProps) {
   const noteId = (win.config?.noteId as string) ?? ''
   const global = useTopicFilter().topicId
@@ -14,7 +16,8 @@ export default function NotesWindow({ win, setConfig }: WindowProps) {
   const [search, setSearch] = useState('')
   const { byId } = useTopics()
 
-  const notes = useLiveQuery(() => db.notes.orderBy('updatedAt').reverse().toArray(), []) ?? []
+  const rawNotes = useLiveQuery(() => db.notes.toArray(), []) ?? []
+  const notes = [...rawNotes].sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt)
   const visible = notes.filter(
     (n) =>
       inTopic(n.topicId, filter) &&
@@ -27,13 +30,12 @@ export default function NotesWindow({ win, setConfig }: WindowProps) {
   const [content, setContent] = useState('')
   const [loadedId, setLoadedId] = useState('')
   if (current && current.id !== loadedId) {
-    // Trocou de nota: carrega o texto dela no editor (ajuste durante o render).
     setLoadedId(current.id)
     setTitle(current.title)
     setContent(current.content)
   }
 
-  function save(patch: { title?: string; content?: string; topicId?: string }) {
+  function save(patch: { title?: string; content?: string; topicId?: string; pinned?: boolean }) {
     if (!current) return
     void db.notes.update(current.id, { ...patch, updatedAt: Date.now() })
   }
@@ -41,7 +43,15 @@ export default function NotesWindow({ win, setConfig }: WindowProps) {
   async function create() {
     const id = uid()
     const now = Date.now()
-    await db.notes.add({ id, title: 'Nova nota', content: '', topicId: filter || undefined, createdAt: now, updatedAt: now })
+    await db.notes.add({
+      id,
+      title: 'Nova nota',
+      content: '',
+      topicId: filter || undefined,
+      pinned: false,
+      createdAt: now,
+      updatedAt: now,
+    })
     setConfig({ noteId: id })
   }
 
@@ -50,6 +60,36 @@ export default function NotesWindow({ win, setConfig }: WindowProps) {
     await db.notes.delete(current.id)
     setConfig({ noteId: undefined })
   }
+
+  function addChecklistItem() {
+    if (!current) return
+    const prefix = content && !content.endsWith('\n') ? '\n' : ''
+    const next = `${content}${prefix}- [ ] `
+    setContent(next)
+    save({ content: next })
+  }
+
+  function toggleChecklistLine(lineIndex: number) {
+    const lines = content.split('\n')
+    const line = lines[lineIndex]
+    if (line === undefined) return
+    const m = line.match(CHECK_RE)
+    if (!m) return
+    const nextMark = m[2].toLowerCase() === 'x' ? ' ' : 'x'
+    lines[lineIndex] = `${m[1]}${nextMark}${m[3]}${m[4]}`
+    const next = lines.join('\n')
+    setContent(next)
+    save({ content: next })
+  }
+
+  const checklistItems = content
+    .split('\n')
+    .map((line, index) => {
+      const m = line.match(CHECK_RE)
+      if (!m) return null
+      return { index, checked: m[2].toLowerCase() === 'x', text: m[4] }
+    })
+    .filter((x): x is { index: number; checked: boolean; text: string } => x !== null)
 
   return (
     <div className="notes">
@@ -71,8 +111,11 @@ export default function NotesWindow({ win, setConfig }: WindowProps) {
             return (
               <li key={n.id}>
                 <button className={`list-item ${n.id === noteId ? 'active' : ''}`} onClick={() => setConfig({ noteId: n.id })}>
+                  {n.pinned && <span title="Fixada no topo">📌</span>}
                   {t && <span className="dot" style={{ background: t.color }} />}
-                  {n.title || 'Sem título'}
+                  <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {n.title || 'Sem título'}
+                  </span>
                 </button>
               </li>
             )
@@ -92,14 +135,46 @@ export default function NotesWindow({ win, setConfig }: WindowProps) {
                   save({ title: e.target.value })
                 }}
               />
+              <button
+                type="button"
+                className={`chip ${current.pinned ? 'active' : ''}`}
+                title={current.pinned ? 'Desafixar do topo' : 'Fixar nota no topo'}
+                onClick={() => save({ pinned: !current.pinned })}
+              >
+                📌
+              </button>
+              <button
+                type="button"
+                className="chip"
+                title="Inserir item de checklist (- [ ])"
+                onClick={addChecklistItem}
+              >
+                ☑ +Item
+              </button>
               <TopicSelect value={current.topicId ?? ''} onChange={(v) => save({ topicId: v || undefined })} />
               <button className="icon-btn ghost" title="Excluir nota" onClick={remove}>
                 🗑
               </button>
             </div>
+
+            {checklistItems.length > 0 && (
+              <div className="note-checklist">
+                {checklistItems.map((item) => (
+                  <label key={item.index} className={`check-row ${item.checked ? 'done' : ''}`}>
+                    <input
+                      type="checkbox"
+                      checked={item.checked}
+                      onChange={() => toggleChecklistLine(item.index)}
+                    />
+                    <span>{item.text || '(item sem texto)'}</span>
+                  </label>
+                ))}
+              </div>
+            )}
+
             <textarea
               value={content}
-              placeholder="Escreva aqui…"
+              placeholder="Escreva aqui… (dica: use '- [ ] tarefa' para criar checklists clicáveis)"
               onChange={(e) => {
                 setContent(e.target.value)
                 save({ content: e.target.value })

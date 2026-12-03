@@ -5,6 +5,20 @@ import { WINDOW_TYPES } from '../windows/registry'
 import { uid } from './date'
 
 export const GRID_COLS = 24
+export const GRID_ROWS = 28
+
+/**
+ * Limita a altura de cada janela individual ao tamanho máximo de 1 tela (GRID_ROWS),
+ * mas permite empilhar janelas para baixo (y livre) gerando scroll quando passar de 1 tela.
+ */
+export function clampWindowMaxSize(layout: readonly GridItem[]): GridItem[] {
+  return layout.map((item) => {
+    const minH = Math.min(item.minH ?? 4, GRID_ROWS)
+    const h = Math.max(minH, Math.min(item.h, GRID_ROWS))
+    const y = Math.max(0, item.y)
+    return { ...item, y, h, minH, maxH: GRID_ROWS }
+  })
+}
 
 /**
  * Modo "Livre": a janela vai para onde você arrastar e as que estiverem no
@@ -38,6 +52,10 @@ export function createFreeCompactor() {
         return c
       })
       const active = items.find((c) => c.i === activeId)
+      if (active) {
+        active.h = Math.min(active.h, GRID_ROWS)
+        active.y = Math.max(0, active.y)
+      }
       const placed: LayoutItem[] = active ? [active] : []
       const others = items.filter((c) => c !== active).sort((a, b) => a.y - b.y || a.x - b.x)
       for (const c of others) {
@@ -70,20 +88,30 @@ export function hasOverlap(layout: readonly GridItem[]): boolean {
   return false
 }
 
-const strip = ({ i, x, y, w, h, minW, minH }: GridItem): GridItem => ({ i, x, y, w, h, minW, minH })
+const strip = ({ i, x, y, w, h, minW, minH }: GridItem): GridItem => ({
+  i,
+  x,
+  y,
+  w,
+  h: Math.min(h, GRID_ROWS),
+  minW,
+  minH,
+  maxH: GRID_ROWS,
+})
 
-/** Junta as janelas no topo, sem buracos nem sobreposições (mantém a ordem). */
+/** Junta as janelas no topo, sem buracos nem sobreposições. */
 export async function organizeWorkspace(ws: Workspace) {
-  const layout = verticalCompactor.compact(ws.layout, GRID_COLS).map(strip)
+  const layout = clampWindowMaxSize(verticalCompactor.compact(ws.layout, GRID_COLS).map(strip))
   await db.workspaces.update(ws.id, { layout })
 }
 
 function win(kind: WindowKind, x: number, y: number, w?: number, h?: number): { window: WindowInstance; item: GridItem } {
   const t = WINDOW_TYPES[kind]
   const id = uid()
+  const finalH = Math.min(h ?? t.size.h, GRID_ROWS)
   return {
     window: { id, kind },
-    item: { i: id, x, y, w: w ?? t.size.w, h: h ?? t.size.h, minW: t.size.minW, minH: t.size.minH },
+    item: { i: id, x, y, w: w ?? t.size.w, h: finalH, minW: t.size.minW, minH: t.size.minH, maxH: GRID_ROWS },
   }
 }
 
@@ -99,24 +127,42 @@ function build(name: string, order: number, parts: ReturnType<typeof win>[]): Wo
   }
 }
 
-/** Cria os espaços de trabalho iniciais na primeira vez que o app abre. */
+function defaultPrincipalParts() {
+  return [
+    win('focus', 0, 0, 7, 13),
+    win('youtube', 7, 0, 11, 13),
+    win('today', 18, 0, 6, 13),
+    win('habits', 0, 13, 10, 9),
+    win('topics', 0, 22, 10, 6),
+    win('journal', 10, 13, 7, 15),
+    win('notes', 17, 13, 7, 15),
+  ]
+}
+
+function defaultAnaliseParts() {
+  return [win('stats', 0, 0, 14, 28), win('calendar', 14, 0, 10, 28)]
+}
+
+/** Cria os espaços de trabalho iniciais APENAS na primeira vez (quando o banco está vazio). */
 export async function ensureDefaultWorkspaces() {
   await withoutCloudTracking(() =>
     db.transaction('rw', db.workspaces, async () => {
       if ((await db.workspaces.count()) > 0) return
       await db.workspaces.bulkAdd([
-        build('Principal', 0, [
-          win('focus', 0, 0, 7, 14),
-          win('youtube', 7, 0, 11, 14),
-          win('today', 18, 0, 6, 14),
-          win('habits', 0, 14, 10, 12),
-          win('journal', 10, 14, 7, 16),
-          win('notes', 17, 14, 7, 16),
-        ]),
-        build('Análise', 1, [win('stats', 0, 0, 14, 22), win('topics', 14, 0, 10, 14)]),
+        build('Principal', 0, defaultPrincipalParts()),
+        build('Análise', 1, defaultAnaliseParts()),
       ])
     }),
   )
+}
+
+/** Restaura o layout padrão do espaço de trabalho atual (só quando o usuário pedir no botão). */
+export async function resetWorkspaceToDefault(ws: Workspace) {
+  const parts = ws.name === 'Análise' ? defaultAnaliseParts() : defaultPrincipalParts()
+  await db.workspaces.update(ws.id, {
+    windows: parts.map((p) => p.window),
+    layout: parts.map((p) => p.item),
+  })
 }
 
 export async function addWindow(ws: Workspace, kind: WindowKind) {

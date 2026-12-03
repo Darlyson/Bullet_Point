@@ -13,11 +13,26 @@ Lista viva: marque com `[x]` o que terminar e mova para `VERSOES.md`. A ordem é
 - [x] **Desktop**: atalhos globais e ícone na bandeja do sistema (0.1.5).
 - [x] **Google Calendar**: eventos do diário ↔ calendário (0.1.6).
 - [x] **Sincronização em nuvem** (Supabase) entre PC e celular (0.1.7).
+
+## Melhoria gradual por módulo (1 módulo = 1 tarefa)
+
+- [ ] **Módulo 1 — ▶ YouTube**: player, memória de músicas/playlists, favoritos e música padrão.
+- [ ] **Módulo 2 — ⏱ Foco**: cronômetro, ciclo Pomodoro + pausas, vínculo com tarefas e histórico.
+- [ ] **Módulo 3 — • Diário**: tarefas, eventos com horário, notas rápidas, edição e migração.
+- [ ] **Módulo 4 — 📅 Calendário**: visão mensal/agenda, integração visual com Diário e Google Agenda.
+- [x] **Módulo 5 — ✔ Hábitos**: padrão TickTick (Grade/Lista, 7 dias com anel circular, painel lateral com 6 cartões, Melhor sequência, calendário mensal, gráfico Metas diárias, frações, meta + mínimo, data de início e lembretes) (0.1.8).
+- [ ] **Módulo 6 — ✎ Notas**: organização, busca, fixar no topo, checklists e formatação.
+- [ ] **Módulo 7 — ☀ Hoje**: painel de controle do dia (agenda, hábitos e tarefas rápidas).
+- [x] **Módulo 8 — ◆ Tópicos**: cards compactos em grade, paleta visual de cores sincronizada com hábitos e `+ Novo tópico…` em qualquer seletor (0.1.8).
+- [ ] **Módulo 9 — 📊 Gráficos**: visualização de evolução, comparativos e análises.
+
+## Depois (mobile)
+
 - [ ] **Android** (Capacitor) + Health Connect para smart band (sono, passos, batimentos). Fica por último: ainda não há smart band.
 
 ## Ideias soltas
 
-- [ ] Diminuir o tamanho do código carregado ao abrir (o build avisa que o pacote principal passa de 500 kB; os gráficos podem carregar só quando a janela de Gráficos abrir).
-- [ ] Abrir junto com o Windows (já escondido na bandeja), com opção de ligar/desligar.
+- [x] Diminuir o tamanho do código carregado ao abrir (o build avisa que o pacote principal passa de 500 kB; os gráficos podem carregar só quando a janela de Gráficos abrir) (0.1.8).
+- [x] Abrir junto com o Windows (já escondido na bandeja), com opção de ligar/desligar (0.1.8).
 - [ ] Deixar trocar as teclas dos atalhos globais.
 - [ ] Atualização automática do app instalado, para não precisar rodar o instalador a cada versão.

@@ -185,3 +185,59 @@ pub async fn set_focus_status(app: AppHandle, menu_text: String, tooltip: String
 pub fn shortcut_status(app: AppHandle) -> Vec<ShortcutInfo> {
   app.state::<DesktopState>().shortcuts.clone()
 }
+
+const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "BulletPoint";
+
+/// O app foi iniciado com `--minimized` (ex.: junto com o Windows)?
+pub fn started_minimized() -> bool {
+  std::env::args().any(|a| a == "--minimized")
+}
+
+#[tauri::command]
+pub fn should_start_hidden() -> bool {
+  started_minimized()
+}
+
+#[tauri::command]
+pub fn autostart_status() -> bool {
+  #[cfg(windows)]
+  {
+    std::process::Command::new("reg")
+      .args(["query", RUN_KEY, "/v", RUN_VALUE])
+      .output()
+      .is_ok_and(|o| o.status.success())
+  }
+  #[cfg(not(windows))]
+  {
+    false
+  }
+}
+
+#[tauri::command]
+pub fn set_autostart(enabled: bool) -> Result<bool, String> {
+  #[cfg(windows)]
+  {
+    if enabled {
+      let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+      let cmd = format!("\"{}\" --minimized", exe.display());
+      let out = std::process::Command::new("reg")
+        .args(["add", RUN_KEY, "/v", RUN_VALUE, "/t", "REG_SZ", "/d", &cmd, "/f"])
+        .output()
+        .map_err(|e| e.to_string())?;
+      if !out.status.success() {
+        return Err("Não foi possível registrar a inicialização com o Windows.".into());
+      }
+    } else {
+      let _ = std::process::Command::new("reg")
+        .args(["delete", RUN_KEY, "/v", RUN_VALUE, "/f"])
+        .output();
+    }
+    Ok(autostart_status())
+  }
+  #[cfg(not(windows))]
+  {
+    let _ = enabled;
+    Ok(false)
+  }
+}

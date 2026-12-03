@@ -8,6 +8,25 @@ Formato: a mudança mais recente fica no topo. Cada item diz o que mudou **para 
 
 (nada ainda)
 
+## 0.1.8 (2026-12-02)
+
+### Novo
+- **Módulo ✔ Hábitos (padrão TickTick)**:
+  - Duas visualizações alternáveis no menu pincel (`🖌` no hover): **Modo Lista** (card horizontal com nome + tag no topo, estatísticas e 7 bolinhas embaixo) e **Modo Grade** (cards lado a lado).
+  - Faixa superior dos 7 dias com anéis circulares SVG de progresso e navegação entre semanas (`‹` / `Hoje` / `›`).
+  - Seções retráteis por período (**Manhã, Tarde, Dia, Noite, Outros**) com botão `＋` por seção e seletor **Hábito ▾** (**Ativo / Arquivado**).
+  - Painel lateral de detalhes: 6 cartões de estatísticas (com clique em **Sequência atual ↔ Melhor sequência**), calendário mensal interativo com os 4 estados do dia (vazio, parcial, concluído com ícone e futuro bloqueado), gráfico **Metas diárias** com suporte a frações, **Log de hábito** do mês e menu `⋯` com **Começar o foco**.
+  - Três modos de objetivo: **Uma vez por dia**, **Quantidade atingida** (com suporte a frações/decimais `0,25`, `0,5`, `1/4`, `1/2`) e **Alcance um valor mínimo** (fecha o dia e mantém a sequência ao atingir o mínimo, podendo continuar registrando até a meta ideal).
+  - Modal completo (renderizado sobre a tela inteira) com seletor de 3 abas (**Ícone, Emoji, Texto**), **Data de início** e **Lembretes** por horário com notificação do Windows.
+  - Confirmação antes de zerar um dia já concluído.
+- **Módulo ◆ Tópicos compacto**: cards em grade abaixo de Hábitos, paleta visual de bolinhas de cor (sincronizando a cor com os hábitos vinculados) e opção **`+ Novo tópico…`** direto em qualquer seletor do app.
+- **Janela 📅 Calendário (visão mensal)**, **Memória de músicas no YouTube** (`★` padrão, `📌` favoritos), **Hoje interativo**, **Edição completa no Diário**, **Foco vinculado às tarefas + ☕ Pausa**, **Notas com `📌` e checklists clicáveis** e **Iniciar com o Windows (na bandeja)**.
+
+### Melhorado
+- **Encaixe exato na tela e scroll inteligente (`useSoftScroll`)**: cada janela tem altura máxima de 1 tela, a mesa só ativa scroll se você empilhar janelas além da tela e overflows mínimos imperceptíveis (`<= 18px`) não mostram barra de rolagem.
+- **Botão `⋯ → ↺ Restaurar layout padrão`** (o app não sobrescreve mais o layout personalizado da aba Principal ao trocar de aba).
+- **Abertura mais leve**: a janela de Gráficos carrega sob demanda (*code-splitting*).
+
 ## 0.1.7 (2026-11-26)
 
 ### Novo

@@ -8,6 +8,7 @@ import { TopicFilterProvider } from './topics/TopicFilter'
 import DesktopBridge from './desktop/DesktopBridge'
 import GoogleSync from './google/GoogleSync'
 import CloudSync from './cloud/CloudSync'
+import HabitReminders from './habits/HabitReminders'
 import GoogleDialog from './google/GoogleDialog'
 import { hasSkippedLogin, setSkippedLogin, useGoogleStatus } from './google/store'
 import { useCloudStatus } from './cloud/store'
@@ -53,6 +54,7 @@ export default function App() {
         <DesktopBridge />
         <GoogleSync />
         <CloudSync />
+        <HabitReminders />
         {showLoginOnStart && <GoogleDialog onClose={() => setSkippedLogin(true)} />}
       </FocusProvider>
     </TopicFilterProvider>

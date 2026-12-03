@@ -53,3 +53,16 @@ export function timeLabel(b: { time?: string; endTime?: string }): string {
   if (!b.time) return ''
   return b.endTime ? `${b.time}–${b.endTime}` : b.time
 }
+
+const DATE_EVENT = 'bp:select-date'
+
+/** Faz a janela de Diário aberta pular para a data escolhida (ex.: ao clicar num dia do Calendário). */
+export function selectJournalDate(iso: string) {
+  window.dispatchEvent(new CustomEvent<string>(DATE_EVENT, { detail: iso }))
+}
+
+export function onSelectJournalDate(fn: (iso: string) => void): () => void {
+  const handler = (e: Event) => fn((e as CustomEvent<string>).detail)
+  window.addEventListener(DATE_EVENT, handler)
+  return () => window.removeEventListener(DATE_EVENT, handler)
+}
