@@ -16,7 +16,7 @@ Lista viva: marque com `[x]` o que terminar e mova para `VERSOES.md`. A ordem é
 
 ## Melhoria gradual por módulo (1 módulo = 1 tarefa)
 
-- [ ] **Módulo 1 — ▶ YouTube**: player, memória de músicas/playlists, favoritos e música padrão.
+- [x] **Módulo 1 — ▶ YouTube**: player customizado 16:9 proporcional com hover instantâneo, configurações completas (velocidade, legendas + tradução automática, repetir, aleatório, abrir no YouTube), fila de playlist + "A seguir", modo Só Áudio compacto com auto-redimensionamento, atalhos de teclado, ícones SVG e sincronização da memória na nuvem (0.1.9).
 - [ ] **Módulo 2 — ⏱ Foco**: cronômetro, ciclo Pomodoro + pausas, vínculo com tarefas e histórico.
 - [ ] **Módulo 3 — • Diário**: tarefas, eventos com horário, notas rápidas, edição e migração.
 - [ ] **Módulo 4 — 📅 Calendário**: visão mensal/agenda, integração visual com Diário e Google Agenda.

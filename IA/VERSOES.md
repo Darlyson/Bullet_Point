@@ -8,6 +8,17 @@ Formato: a mudança mais recente fica no topo. Cada item diz o que mudou **para 
 
 (nada ainda)
 
+## 0.1.9 (2026-12-06)
+
+### Novo
+- **Módulo ▶ YouTube (player próprio e polimento completo)**:
+  - **Player customizado (YouTube IFrame API)**: capa HD limpa antes do play (sem botões padrão do YouTube), controles próprios minimalistas com hover instantâneo (`~0,14s`) e proporção exata **16:9** ao redimensionar (sem barras pretas laterais).
+  - **Configurações dentro do player (`⚙` e `CC`)**: velocidade (`0.25x`–`2x`), legendas + **tradução automática**, **Repetir**, **Aleatório** (em playlists), volume com porcentagem (`%`) e HUD temporário no topo, tela cheia e **Abrir no YouTube** no segundo exato (via navegador padrão).
+  - **Fila de playlist (`📋`) e faixa `A seguir`**: lê automaticamente os vídeos de links de playlist do YouTube (incluindo o formato `lockupViewModel` + fallback RSS no comando Rust `youtube_playlist`), sincroniza com a faixa atual e permite pular para qualquer vídeo em 1 clique.
+  - **Modo Compacto / Só Áudio (`🎧`)**: encolhe a janela automaticamente para o mini-player (com barra de progresso, volume, velocidade, repetir, aleatório e abrir no YouTube) sem interromper nem recarregar o som, e restaura o tamanho 16:9 ao voltar para **Vídeo (`📺`)**.
+  - **Memória por categorias, vínculo com Tópicos e sincronização na nuvem**: organiza músicas/playlists por categoria (Lo-fi, Estudo, Energia, Podcast, Outros), sugere a playlist vinculada ao tópico filtrado e sincroniza a tabela `youtubeTracks` com o **Supabase** (e backup JSON).
+  - **Atalhos de teclado** (`Espaço`/`K`, `←`/`→`, `J`/`L`, `↑`/`↓`, `M`, `C`, `F`, `Shift+N`/`Shift+P`) e **ícones SVG minimalistas** em todo o módulo.
+
 ## 0.1.8 (2026-12-02)
 
 ### Novo

@@ -7,6 +7,15 @@ import { inTopic, useTopicFilter } from '../topics/context'
 import { useSoftScroll } from '../lib/useSoftScroll'
 import { YouTubePlayer, type YouTubePlayerHandle } from './YouTubePlayer'
 import {
+  IconClose,
+  IconHeadphones,
+  IconList,
+  IconMusic,
+  IconPlus,
+  IconVideo,
+  IconVolumeHigh,
+} from './YouTubeIcons'
+import {
   cacheYouTubeLibrary,
   categoryInfo,
   ensureYouTubeTracksMigrated,
@@ -211,7 +220,7 @@ export default function YouTubeWindow({ win, setConfig }: WindowProps) {
             }}
             title="Adicionar novo vídeo ou playlist do YouTube"
           >
-            ＋
+            <IconPlus size={14} />
           </button>
           {currentListId && (
             <button
@@ -226,7 +235,8 @@ export default function YouTubeWindow({ win, setConfig }: WindowProps) {
               }}
               title="Ver fila da playlist e o que vem a seguir"
             >
-              📋 {queueLoading ? '…' : queue.length || 'Fila'}
+              <IconList size={14} />
+              <span>{queueLoading ? '…' : queue.length || 'Fila'}</span>
             </button>
           )}
           <button
@@ -235,7 +245,7 @@ export default function YouTubeWindow({ win, setConfig }: WindowProps) {
             onClick={() => setConfig({ audioOnly: !audioOnly })}
             title={audioOnly ? 'Mostrar vídeo completo' : 'Modo compacto / só áudio (mantém tocando)'}
           >
-            {audioOnly ? '📺' : '🎧'}
+            {audioOnly ? <IconVideo size={14} /> : <IconHeadphones size={14} />}
           </button>
           <button
             type="button"
@@ -249,7 +259,8 @@ export default function YouTubeWindow({ win, setConfig }: WindowProps) {
             }}
             title="Abrir memória de músicas, categorias e música padrão"
           >
-            🎵 {library.length}
+            <IconMusic size={13} />
+            <span>{library.length}</span>
           </button>
         </div>
       </div>
@@ -257,9 +268,7 @@ export default function YouTubeWindow({ win, setConfig }: WindowProps) {
       {/* Faixa "A seguir" quando há playlist ativa e a fila está fechada */}
       {nextQueueItem && !showQueue && !showMemory && !showAdd && (
         <div className="yt-upnext-bar">
-          <span className="muted small" style={{ flexShrink: 0 }}>
-            A seguir:
-          </span>
+          <span className="yt-upnext-tag">A seguir</span>
           <button
             type="button"
             className="yt-upnext-btn"
@@ -267,28 +276,31 @@ export default function YouTubeWindow({ win, setConfig }: WindowProps) {
             title={`Pular para: ${nextQueueItem.title}`}
           >
             <span className="yt-title">{nextQueueItem.title}</span>
-            {nextQueueItem.duration && <small className="muted">{nextQueueItem.duration}</small>}
+            {nextQueueItem.duration && <small className="muted yt-q-dur">{nextQueueItem.duration}</small>}
           </button>
           <button
             type="button"
-            className="icon-btn ghost"
+            className="yt-mini-icon"
             title="Ver toda a fila da playlist"
             onClick={() => setShowQueue(true)}
           >
-            📋
+            <IconList size={13} />
           </button>
         </div>
       )}
 
-      {/* Painel da Fila da Playlist (`📋`) */}
+      {/* Painel da Fila da Playlist */}
       {showQueue && currentListId && (
         <div className="yt-memory yt-queue">
-          <div className="row between">
-            <strong className="small">
-              📋 Fila da playlist ({queue.length} {queue.length === 1 ? 'vídeo' : 'vídeos'})
+          <div className="row between yt-drawer-head">
+            <strong className="small row tight">
+              <IconList size={14} />
+              <span>
+                Fila da playlist ({queue.length} {queue.length === 1 ? 'vídeo' : 'vídeos'})
+              </span>
             </strong>
-            <button type="button" className="icon-btn ghost" onClick={() => setShowQueue(false)} title="Fechar fila">
-              ✕
+            <button type="button" className="yt-mini-icon" onClick={() => setShowQueue(false)} title="Fechar fila">
+              <IconClose size={14} />
             </button>
           </div>
           {queueLoading ? (
@@ -312,7 +324,9 @@ export default function YouTubeWindow({ win, setConfig }: WindowProps) {
                       onClick={() => playFromQueue(item)}
                       title={`${item.title}${item.channel ? ` — ${item.channel}` : ''}`}
                     >
-                      <span className="yt-q-idx">{isCurrent ? '🔊' : String(idx + 1).padStart(2, '0')}</span>
+                      <span className={`yt-q-idx ${isCurrent ? 'playing' : ''}`}>
+                        {isCurrent ? <IconVolumeHigh size={13} /> : String(idx + 1).padStart(2, '0')}
+                      </span>
                       <img
                         src={`https://i.ytimg.com/vi/${item.id}/default.jpg`}
                         alt=""

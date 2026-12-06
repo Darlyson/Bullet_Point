@@ -2,6 +2,25 @@ import { useEffect, useRef, useState } from 'react'
 import { extractYouTubeId } from '../lib/youtube'
 import { TopicTag } from '../components/topics'
 import type { Topic } from '../db/db'
+import {
+  IconCaptions,
+  IconExitFullscreen,
+  IconExternal,
+  IconFullscreen,
+  IconGlobe,
+  IconNext,
+  IconPause,
+  IconPlay,
+  IconPrev,
+  IconRepeat,
+  IconSettings,
+  IconShuffle,
+  IconSpeed,
+  IconVideo,
+  IconVolumeHigh,
+  IconVolumeLow,
+  IconVolumeMute,
+} from './YouTubeIcons'
 
 interface CaptionTrack {
   languageCode: string
@@ -606,6 +625,15 @@ export function YouTubePlayer({
         captionTracks.find((t) => t.languageCode === activeCaptionLang)?.languageName ||
         'Ativadas'
 
+  const volIcon =
+    muted || volume === 0 ? (
+      <IconVolumeMute size={15} />
+    ) : volume < 50 ? (
+      <IconVolumeLow size={15} />
+    ) : (
+      <IconVolumeHigh size={15} />
+    )
+
   return (
     <>
       {/* Modo Compacto / Só Áudio: mini-player completo com barra de progresso, volume e opções */}
@@ -639,11 +667,12 @@ export function YouTubePlayer({
             {onExitAudioOnly && (
               <button
                 type="button"
-                className="chip"
+                className="chip yt-bar-btn"
                 onClick={onExitAudioOnly}
                 title="Voltar para o modo vídeo"
               >
-                📺 Vídeo
+                <IconVideo size={13} />
+                <span>Vídeo</span>
               </button>
             )}
           </div>
@@ -651,7 +680,9 @@ export function YouTubePlayer({
           {/* Barra de decorrer do vídeo */}
           <div className="yt-mini-progress">
             {isLive ? (
-              <span className="yt-mini-time">🔴 AO VIVO</span>
+              <span className="yt-live-pill">
+                <span className="yt-live-dot" /> AO VIVO
+              </span>
             ) : (
               <>
                 <span className="yt-mini-time">{formatTime(currentTime)}</span>
@@ -659,6 +690,7 @@ export function YouTubePlayer({
                   <div className="yt-seek-track">
                     <div className="yt-seek-fill" style={{ width: `${progressPct}%` }} />
                   </div>
+                  <div className="yt-seek-thumb" style={{ left: `${progressPct}%` }} />
                   <input
                     type="range"
                     className="yt-seek-input"
@@ -682,30 +714,30 @@ export function YouTubePlayer({
           {/* Controles + Volume + Opções (velocidade, repetir, aleatório, abrir no YouTube) */}
           <div className="yt-mini-controls">
             <div className="row tight">
-              <button type="button" className="icon-btn ghost" title="Anterior" onClick={onPrev}>
-                ⏮
+              <button type="button" className="yt-mini-icon" title="Anterior (Shift+P)" onClick={onPrev}>
+                <IconPrev size={15} />
               </button>
               <button
                 type="button"
-                className="icon-btn"
-                title={playing ? 'Pausar' : 'Tocar'}
+                className={`yt-mini-play ${playing ? 'playing' : ''}`}
+                title={playing ? 'Pausar (Espaço)' : 'Tocar (Espaço)'}
                 onClick={togglePlay}
               >
-                {playing ? '⏸' : '▶'}
+                {playing ? <IconPause size={15} /> : <IconPlay size={15} style={{ marginLeft: 2 }} />}
               </button>
-              <button type="button" className="icon-btn ghost" title="Próxima" onClick={onNext}>
-                ⏭
+              <button type="button" className="yt-mini-icon" title="Próxima (Shift+N)" onClick={onNext}>
+                <IconNext size={15} />
               </button>
             </div>
 
             <div className="yt-vol-wrap">
               <button
                 type="button"
-                className="icon-btn ghost"
+                className="yt-mini-icon"
                 onClick={toggleMute}
-                title={muted || volume === 0 ? 'Ativar som' : 'Silenciar'}
+                title={muted || volume === 0 ? 'Ativar som (M)' : 'Silenciar (M)'}
               >
-                {muted || volume === 0 ? '🔇' : volume < 50 ? '🔉' : '🔊'}
+                {volIcon}
               </button>
               <input
                 type="range"
@@ -738,29 +770,29 @@ export function YouTubePlayer({
               </select>
               <button
                 type="button"
-                className={`icon-btn ghost ${loop ? 'yt-mini-on' : ''}`}
+                className={`yt-mini-icon ${loop ? 'active' : ''}`}
                 onClick={handleToggleLoop}
                 title={loop ? 'Repetir: Ligado' : 'Repetir: Desligado'}
               >
-                🔁
+                <IconRepeat size={14} />
               </button>
               {listId && (
                 <button
                   type="button"
-                  className={`icon-btn ghost ${shuffle ? 'yt-mini-on' : ''}`}
+                  className={`yt-mini-icon ${shuffle ? 'active' : ''}`}
                   onClick={handleToggleShuffle}
                   title={shuffle ? 'Aleatório: Ligado' : 'Aleatório: Desligado'}
                 >
-                  🔀
+                  <IconShuffle size={14} />
                 </button>
               )}
               <button
                 type="button"
-                className="icon-btn ghost"
+                className="yt-mini-icon"
                 onClick={() => void handleOpenExternal()}
                 title="Abrir no YouTube (no segundo atual)"
               >
-                ↗
+                <IconExternal size={14} />
               </button>
             </div>
           </div>
@@ -809,7 +841,7 @@ export function YouTubePlayer({
         >
           {!playing && (
             <span className="yt-center-play" aria-hidden="true">
-              ▶
+              <IconPlay size={22} style={{ marginLeft: 3 }} />
             </span>
           )}
         </div>
@@ -820,7 +852,9 @@ export function YouTubePlayer({
             {menuTab === 'main' && (
               <>
                 <button type="button" className="yt-set-item" onClick={() => setMenuTab('speed')}>
-                  <span>⚡ Velocidade</span>
+                  <span className="yt-set-label">
+                    <IconSpeed size={14} /> Velocidade
+                  </span>
                   <span className="yt-set-val">{playbackRate === 1 ? 'Normal' : `${playbackRate}x`} ›</span>
                 </button>
                 <button
@@ -831,21 +865,30 @@ export function YouTubePlayer({
                     setMenuTab('captions')
                   }}
                 >
-                  <span>💬 Legendas</span>
+                  <span className="yt-set-label">
+                    <IconCaptions size={14} /> Legendas
+                  </span>
                   <span className="yt-set-val">{activeCaptionLabel} ›</span>
                 </button>
                 <button type="button" className="yt-set-item" onClick={handleToggleLoop}>
-                  <span>🔁 Repetir</span>
+                  <span className="yt-set-label">
+                    <IconRepeat size={14} /> Repetir
+                  </span>
                   <span className={`yt-set-pill ${loop ? 'on' : ''}`}>{loop ? 'Ligado' : 'Desligado'}</span>
                 </button>
                 {listId && (
                   <button type="button" className="yt-set-item" onClick={handleToggleShuffle}>
-                    <span>🔀 Aleatório</span>
+                    <span className="yt-set-label">
+                      <IconShuffle size={14} /> Aleatório
+                    </span>
                     <span className={`yt-set-pill ${shuffle ? 'on' : ''}`}>{shuffle ? 'Ligado' : 'Desligado'}</span>
                   </button>
                 )}
+                <div className="yt-set-divider" />
                 <button type="button" className="yt-set-item yt-set-link" onClick={() => void handleOpenExternal()}>
-                  <span>↗ Abrir no YouTube</span>
+                  <span className="yt-set-label">
+                    <IconExternal size={14} /> Abrir no YouTube
+                  </span>
                   <span className="yt-set-val">Navegador</span>
                 </button>
               </>
@@ -894,7 +937,9 @@ export function YouTubePlayer({
                       setMenuTab('translate')
                     }}
                   >
-                    <span>🌐 Traduzir automaticamente</span>
+                    <span className="yt-set-label">
+                      <IconGlobe size={14} /> Traduzir automaticamente
+                    </span>
                     <span className="yt-set-val">{translateLang ? translateLang.toUpperCase() : ''} ›</span>
                   </button>
                   {captionTracks.length === 0 ? (
@@ -955,6 +1000,7 @@ export function YouTubePlayer({
               <div className="yt-seek-track">
                 <div className="yt-seek-fill" style={{ width: `${progressPct}%` }} />
               </div>
+              <div className="yt-seek-thumb" style={{ left: `${progressPct}%` }} />
               <input
                 type="range"
                 className="yt-seek-input"
@@ -974,22 +1020,28 @@ export function YouTubePlayer({
 
           <div className="yt-ctrl-row">
             <div className="yt-ctrl-left">
-              <button type="button" className="yt-ctrl-btn" onClick={onPrev} title="Anterior">
-                ⏮
+              <button type="button" className="yt-ctrl-btn" onClick={onPrev} title="Anterior (Shift+P)">
+                <IconPrev size={15} />
               </button>
               <button
                 type="button"
                 className="yt-ctrl-btn yt-ctrl-play"
                 onClick={togglePlay}
-                title={playing ? 'Pausar' : 'Tocar'}
+                title={playing ? 'Pausar (Espaço)' : 'Tocar (Espaço)'}
               >
-                {playing ? '⏸' : '▶'}
+                {playing ? <IconPause size={16} /> : <IconPlay size={16} />}
               </button>
-              <button type="button" className="yt-ctrl-btn" onClick={onNext} title="Próxima">
-                ⏭
+              <button type="button" className="yt-ctrl-btn" onClick={onNext} title="Próxima (Shift+N)">
+                <IconNext size={15} />
               </button>
               <span className="yt-ctrl-time">
-                {isLive ? '🔴 AO VIVO' : `${formatTime(currentTime)} / ${formatTime(duration)}`}
+                {isLive ? (
+                  <span className="yt-live-pill">
+                    <span className="yt-live-dot" /> AO VIVO
+                  </span>
+                ) : (
+                  `${formatTime(currentTime)} / ${formatTime(duration)}`
+                )}
               </span>
             </div>
 
@@ -999,9 +1051,9 @@ export function YouTubePlayer({
                   type="button"
                   className="yt-ctrl-btn"
                   onClick={toggleMute}
-                  title={muted || volume === 0 ? 'Ativar som' : 'Silenciar'}
+                  title={muted || volume === 0 ? 'Ativar som (M)' : 'Silenciar (M)'}
                 >
-                  {muted || volume === 0 ? '🔇' : volume < 50 ? '🔉' : '🔊'}
+                  {volIcon}
                 </button>
                 <input
                   type="range"
@@ -1019,7 +1071,7 @@ export function YouTubePlayer({
                 type="button"
                 className={`yt-ctrl-btn yt-ctrl-cc ${captionsOn ? 'active' : ''}`}
                 onClick={handleToggleCaptions}
-                title={captionsOn ? 'Desativar legendas (CC)' : 'Ativar legendas (CC)'}
+                title={captionsOn ? 'Desativar legendas (C)' : 'Ativar legendas (C)'}
               >
                 CC
               </button>
@@ -1030,17 +1082,17 @@ export function YouTubePlayer({
                   setMenuOpen((o) => !o)
                   setMenuTab('main')
                 }}
-                title="Configurações do player (velocidade, legendas, repetir)"
+                title="Configurações do player"
               >
-                ⚙
+                <IconSettings size={15} />
               </button>
               <button
                 type="button"
                 className="yt-ctrl-btn"
                 onClick={toggleFullscreen}
-                title={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
+                title={isFullscreen ? 'Sair da tela cheia (F)' : 'Tela cheia (F)'}
               >
-                {isFullscreen ? '🗗' : '⛶'}
+                {isFullscreen ? <IconExitFullscreen size={15} /> : <IconFullscreen size={15} />}
               </button>
             </div>
           </div>
