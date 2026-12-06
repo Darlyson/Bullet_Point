@@ -95,6 +95,19 @@ export interface Note {
   updatedAt: number
 }
 
+export type TrackCategory = 'lofi' | 'study' | 'energy' | 'podcast' | 'other'
+
+export interface YouTubeTrack {
+  id: string
+  url: string
+  title: string
+  category?: TrackCategory
+  topicId?: string
+  favorite?: boolean
+  isDefault?: boolean
+  lastUsedAt: number
+}
+
 export interface FocusSession {
   id: string
   topicId?: string
@@ -155,6 +168,7 @@ export const db = new Dexie('BulletPointDB') as Dexie & {
   bullets: EntityTable<Bullet, 'id'>
   notes: EntityTable<Note, 'id'>
   focusSessions: EntityTable<FocusSession, 'id'>
+  youtubeTracks: EntityTable<YouTubeTrack, 'id'>
 }
 
 // Apenas campos indexados aparecem aqui (os demais são salvos normalmente).
@@ -171,9 +185,22 @@ db.version(1).stores({
 db.version(2).stores({
   bullets: 'id, date, topicId, status, gcalId',
 })
+// v3: Memória de músicas/playlists do YouTube sincronizada na nuvem.
+db.version(3).stores({
+  youtubeTracks: 'id, url, topicId, lastUsedAt',
+})
 
 // Em desenvolvimento, permite inspecionar o banco pelo console do navegador: `db.habits.toArray()`
 if (import.meta.env.DEV) (globalThis as Record<string, unknown>).db = db
 
-export const TABLES = ['workspaces', 'topics', 'habits', 'habitLogs', 'bullets', 'notes', 'focusSessions'] as const
+export const TABLES = [
+  'workspaces',
+  'topics',
+  'habits',
+  'habitLogs',
+  'bullets',
+  'notes',
+  'focusSessions',
+  'youtubeTracks',
+] as const
 export type TableName = (typeof TABLES)[number]

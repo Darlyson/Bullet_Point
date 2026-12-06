@@ -1,203 +1,622 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { useLiveQuery } from 'dexie-react-hooks'
+import { db } from '../db/db'
 import { useFocus } from '../focus/FocusContext'
+import { TopicSelect, TopicTag, useTopics } from '../components/topics'
+import { inTopic, useTopicFilter } from '../topics/context'
+import { useSoftScroll } from '../lib/useSoftScroll'
+import { YouTubePlayer, type YouTubePlayerHandle } from './YouTubePlayer'
 import {
+  cacheYouTubeLibrary,
+  categoryInfo,
+  ensureYouTubeTracksMigrated,
+  extractYouTubeId,
+  fetchYouTubePlaylist,
   fetchYouTubeTitle,
+  getYouTubeThumbnail,
   loadYouTubeLibrary,
   rememberYouTubeTrack,
   removeTrack,
-  renameTrack,
   setDefaultTrack,
+  sortTracks,
   toggleFavoriteTrack,
   toYouTubeEmbed,
+  TRACK_CATEGORIES,
+  updateTrackMeta,
+  type PlaylistItem,
   type SavedTrack,
+  type TrackCategory,
 } from '../lib/youtube'
+import type { WindowProps } from './types'
 
 /**
- * Player do YouTube integrado ao Foco, com memória de músicas/playlists:
- * guarda o que você tocar, busca o nome do vídeo automaticamente, permite
- * favoritar (📌), renomear (clique duplo), definir como padrão (★) e excluir (✕).
+ * Módulo ▶ YouTube (visual limpo estilo Lofi.co / mini-player):
+ * - Barra de adicionar link recolhida no botão `＋` para dar máximo espaço ao vídeo
+ * - Modo Compacto / Só Áudio (`🎧`): recolhe o vídeo sem interromper nem recarregar o som
+ * - Pastas / categorias de humor (Lo-fi, Estudo, Energia, Podcast, Outros)
+ * - Vínculo com Tópicos: filtra pelo tópico global e sugere a playlist do tópico ativo
  */
-export default function YouTubeWindow() {
+export default function YouTubeWindow({ win, setConfig }: WindowProps) {
   const { state, update } = useFocus()
-  const [draft, setDraft] = useState(state.youtubeUrl)
-  const [lastSyncedUrl, setLastSyncedUrl] = useState(state.youtubeUrl)
-  if (state.youtubeUrl !== lastSyncedUrl) {
-    setLastSyncedUrl(state.youtubeUrl)
-    setDraft(state.youtubeUrl)
-  }
-  const [customTitle, setCustomTitle] = useState('')
-  const [library, setLibrary] = useState<SavedTrack[]>(loadYouTubeLibrary)
-  const [showMemory, setShowMemory] = useState(false)
-  const embed = toYouTubeEmbed(state.youtubeUrl)
+  const filter = useTopicFilter().topicId
+  const { byId } = useTopics()
+  const memoryScrollRef = useSoftScroll<HTMLDivElement>(14)
 
-  async function openUrl(urlToOpen: string, nameHint?: string) {
+  const audioOnly = Boolean(win.config?.audioOnly)
+  const dbTracks = useLiveQuery(() => db.youtubeTracks.toArray(), [])
+  const library: SavedTrack[] = dbTracks ? sortTracks(dbTracks) : loadYouTubeLibrary()
+  const [showAdd, setShowAdd] = useState(() => !state.youtubeUrl && loadYouTubeLibrary().length === 0)
+
+  // Migra biblioteca antiga do localStorage para o Dexie (nuvem) na primeira abertura
+  useEffect(() => {
+    void ensureYouTubeTracksMigrated()
+  }, [])
+
+  // Mantém cache local sincronizado para abertura instantânea da música padrão
+  useEffect(() => {
+    if (dbTracks) cacheYouTubeLibrary(dbTracks)
+  }, [dbTracks])
+  const [showMemory, setShowMemory] = useState(false)
+  const [showQueue, setShowQueue] = useState(false)
+  const [queue, setQueue] = useState<PlaylistItem[]>([])
+  const [queueLoading, setQueueLoading] = useState(false)
+  const [catFilter, setCatFilter] = useState<TrackCategory | 'all'>('all')
+  const [ignoreTopicFilter, setIgnoreTopicFilter] = useState(false)
+
+  // Campos do formulário de adicionar link
+  const [draftUrl, setDraftUrl] = useState('')
+  const [draftTitle, setDraftTitle] = useState('')
+  const [draftCat, setDraftCat] = useState<TrackCategory>('lofi')
+  const [draftTopic, setDraftTopic] = useState<string>()
+  const addTopicId = draftTopic ?? filter
+
+  // Edição rápida de um item salvo na memória
+  const [editingUrl, setEditingUrl] = useState<string | null>(null)
+  const [liveVideoId, setLiveVideoId] = useState<string | null>(null)
+  const [userInitiated, setUserInitiated] = useState(false)
+  const playerHandleRef = useRef<YouTubePlayerHandle | null>(null)
+
+  const embed = toYouTubeEmbed(state.youtubeUrl)
+  const { id: urlVideoId, list: currentListId } = extractYouTubeId(state.youtubeUrl)
+  const currentVideoId = liveVideoId ?? urlVideoId
+  const currentTrack = library.find((t) => t.url === state.youtubeUrl)
+  const thumb = currentVideoId
+    ? `https://i.ytimg.com/vi/${currentVideoId}/mqdefault.jpg`
+    : getYouTubeThumbnail(state.youtubeUrl)
+
+  useEffect(() => {
+    setLiveVideoId(null)
+  }, [state.youtubeUrl])
+
+  useEffect(() => {
+    let cancelled = false
+    if (!currentListId) {
+      setQueue([])
+      setShowQueue(false)
+      return
+    }
+    setQueueLoading(true)
+    void fetchYouTubePlaylist(currentListId).then((items) => {
+      if (!cancelled) {
+        setQueue(items)
+        setQueueLoading(false)
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [currentListId])
+
+  const queueIndex = currentVideoId
+    ? queue.findIndex((q) => q.id === currentVideoId)
+    : queue.length > 0
+      ? 0
+      : -1
+  const currentQueueItem = queueIndex >= 0 ? queue[queueIndex] : undefined
+  const nextQueueItem =
+    queue.length > 1 && queueIndex >= 0 ? queue[(queueIndex + 1) % queue.length] : undefined
+
+  function playFromQueue(item: PlaylistItem) {
+    if (!currentListId) return
+    setUserInitiated(true)
+    const nextUrl = `https://www.youtube.com/watch?v=${item.id}&list=${currentListId}`
+    update({ youtubeUrl: nextUrl })
+  }
+
+  const filteredTracks = library.filter((t) => {
+    const matchCat = catFilter === 'all' || (t.category ?? 'other') === catFilter
+    const matchTopic = !filter || ignoreTopicFilter || inTopic(t.topicId, filter)
+    return matchCat && matchTopic
+  })
+
+  // Sugestão inteligente quando um tópico global está ativo e existe playlist vinculada a ele
+  const topicTrackSuggestion =
+    filter && currentTrack?.topicId !== filter
+      ? library.find((t) => t.topicId === filter)
+      : undefined
+  const activeFilterTopic = filter ? byId.get(filter) : undefined
+
+  async function playTrack(urlToOpen: string, opts?: { title?: string; category?: TrackCategory; topicId?: string }) {
     const clean = urlToOpen.trim()
     if (!clean) return
+    setUserInitiated(true)
     update({ youtubeUrl: clean })
-    setDraft(clean)
     if (toYouTubeEmbed(clean)) {
-      const next = rememberYouTubeTrack(clean, nameHint)
-      setLibrary(next)
-      setCustomTitle('')
-      if (!nameHint) {
+      await rememberYouTubeTrack(clean, opts)
+      if (!opts?.title) {
         const fetched = await fetchYouTubeTitle(clean)
-        setLibrary(rememberYouTubeTrack(clean, fetched))
+        await rememberYouTubeTrack(clean, { title: fetched })
       }
     }
   }
 
-  function handleRename(track: SavedTrack) {
-    const next = prompt('Nome para esta música/vídeo:', track.title)
-    if (next?.trim()) setLibrary(renameTrack(track.url, next.trim()))
+  async function handleAddSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    if (!draftUrl.trim()) return
+    await playTrack(draftUrl, {
+      title: draftTitle.trim() || undefined,
+      category: draftCat,
+      topicId: addTopicId || undefined,
+    })
+    setDraftUrl('')
+    setDraftTitle('')
+    setShowAdd(false)
   }
 
-  const currentTrack = library.find((t) => t.url === state.youtubeUrl)
+  function stepTrack(delta: number) {
+    if (currentListId && queue.length > 1) {
+      const idx = queueIndex >= 0 ? queueIndex : 0
+      const nextIdx = (idx + delta + queue.length) % queue.length
+      playFromQueue(queue[nextIdx])
+      return
+    }
+    const pool = filteredTracks.length > 0 ? filteredTracks : library
+    if (pool.length === 0) return
+    const idx = pool.findIndex((t) => t.url === state.youtubeUrl)
+    const nextIdx = idx < 0 ? 0 : (idx + delta + pool.length) % pool.length
+    const target = pool[nextIdx]
+    void playTrack(target.url, { title: target.title })
+  }
+
+  const currentCat = categoryInfo(currentTrack?.category)
+  const currentTopic = currentTrack?.topicId ? byId.get(currentTrack.topicId) : undefined
 
   return (
-    <div className="yt">
-      <form
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault()
-          void openUrl(draft, customTitle)
-        }}
-      >
-        <input
-          placeholder="Cole o link do vídeo ou playlist do YouTube"
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-        />
-        <input
-          placeholder="Nome (opcional)"
-          value={customTitle}
-          onChange={(e) => setCustomTitle(e.target.value)}
-          style={{ maxWidth: 140 }}
-          title="Dê um apelido para lembrar (ou deixe em branco para buscar o título automático)"
-        />
-        <button type="submit" className="primary">
-          Tocar
-        </button>
-        <button
-          type="button"
-          className={`chip ${showMemory ? 'active' : ''}`}
-          onClick={() => setShowMemory((s) => !s)}
-          title="Ver memória de músicas e definir música padrão"
-        >
-          🎵 Memória ({library.length})
-        </button>
-      </form>
+    <div className={`yt ${audioOnly ? 'audio-mode' : ''}`}>
+      {/* Barra superior limpa (estilo Lofi.co) */}
+      <div className="yt-topbar">
+        <div className="yt-now-info">
+          <span className="yt-now-badge" title={currentCat.label}>
+            {currentTrack ? currentCat.icon : '▶'}
+          </span>
+          <span
+            className="yt-now-title"
+            title={currentQueueItem?.title || currentTrack?.title || state.youtubeUrl || 'Nenhuma música tocando'}
+          >
+            {currentQueueItem?.title || currentTrack?.title || (embed ? 'Reproduzindo vídeo' : 'Escolha ou adicione uma música')}
+          </span>
+          <TopicTag topic={currentTopic} />
+        </div>
 
-      {library.length > 0 && !showMemory && (
-        <div className="yt-chips">
-          {library.slice(0, 6).map((t) => (
+        <div className="row tight" style={{ flexShrink: 0 }}>
+          <button
+            type="button"
+            className={`chip yt-bar-btn ${showAdd ? 'active' : ''}`}
+            onClick={() => {
+              setShowAdd((s) => !s)
+              if (!showAdd) {
+                setShowMemory(false)
+                setShowQueue(false)
+              }
+            }}
+            title="Adicionar novo vídeo ou playlist do YouTube"
+          >
+            ＋
+          </button>
+          {currentListId && (
             <button
-              key={t.url}
               type="button"
-              className={`chip yt-chip ${t.url === state.youtubeUrl ? 'active' : ''}`}
-              onClick={() => void openUrl(t.url, t.title)}
-              onDoubleClick={() => handleRename(t)}
-              title={`${t.title}\nClique: tocar · Clique duplo: renomear`}
+              className={`chip yt-bar-btn ${showQueue ? 'active' : ''}`}
+              onClick={() => {
+                setShowQueue((s) => !s)
+                if (!showQueue) {
+                  setShowMemory(false)
+                  setShowAdd(false)
+                }
+              }}
+              title="Ver fila da playlist e o que vem a seguir"
             >
-              {t.isDefault ? '★ ' : t.favorite ? '📌 ' : '▶ '}
-              <span>{t.title}</span>
+              📋 {queueLoading ? '…' : queue.length || 'Fila'}
             </button>
-          ))}
+          )}
+          <button
+            type="button"
+            className={`chip yt-bar-btn ${audioOnly ? 'active' : ''}`}
+            onClick={() => setConfig({ audioOnly: !audioOnly })}
+            title={audioOnly ? 'Mostrar vídeo completo' : 'Modo compacto / só áudio (mantém tocando)'}
+          >
+            {audioOnly ? '📺' : '🎧'}
+          </button>
+          <button
+            type="button"
+            className={`chip yt-bar-btn ${showMemory ? 'active' : ''}`}
+            onClick={() => {
+              setShowMemory((s) => !s)
+              if (!showMemory) {
+                setShowAdd(false)
+                setShowQueue(false)
+              }
+            }}
+            title="Abrir memória de músicas, categorias e música padrão"
+          >
+            🎵 {library.length}
+          </button>
+        </div>
+      </div>
+
+      {/* Faixa "A seguir" quando há playlist ativa e a fila está fechada */}
+      {nextQueueItem && !showQueue && !showMemory && !showAdd && (
+        <div className="yt-upnext-bar">
+          <span className="muted small" style={{ flexShrink: 0 }}>
+            A seguir:
+          </span>
+          <button
+            type="button"
+            className="yt-upnext-btn"
+            onClick={() => playFromQueue(nextQueueItem)}
+            title={`Pular para: ${nextQueueItem.title}`}
+          >
+            <span className="yt-title">{nextQueueItem.title}</span>
+            {nextQueueItem.duration && <small className="muted">{nextQueueItem.duration}</small>}
+          </button>
+          <button
+            type="button"
+            className="icon-btn ghost"
+            title="Ver toda a fila da playlist"
+            onClick={() => setShowQueue(true)}
+          >
+            📋
+          </button>
         </div>
       )}
 
-      {showMemory && (
-        <div className="yt-memory">
+      {/* Painel da Fila da Playlist (`📋`) */}
+      {showQueue && currentListId && (
+        <div className="yt-memory yt-queue">
           <div className="row between">
-            <small className="muted">
-              ★ = abre por padrão · 📌 = fixa no topo · Clique duplo no nome para renomear
-            </small>
-            {currentTrack && !currentTrack.isDefault && (
-              <button
-                type="button"
-                className="chip"
-                onClick={() => setLibrary(setDefaultTrack(currentTrack.url))}
-              >
-                ★ Tornar atual padrão
-              </button>
-            )}
+            <strong className="small">
+              📋 Fila da playlist ({queue.length} {queue.length === 1 ? 'vídeo' : 'vídeos'})
+            </strong>
+            <button type="button" className="icon-btn ghost" onClick={() => setShowQueue(false)} title="Fechar fila">
+              ✕
+            </button>
           </div>
-          {library.length === 0 ? (
-            <p className="muted small">Nenhuma música salva ainda. Cole um link do YouTube acima e clique em Tocar.</p>
+          {queueLoading ? (
+            <p className="muted small" style={{ margin: '6px 0' }}>
+              Carregando faixas da playlist…
+            </p>
+          ) : queue.length === 0 ? (
+            <p className="muted small" style={{ margin: '6px 0' }}>
+              Não foi possível listar esta playlist (ela pode ser privada ou mix dinâmico).
+            </p>
           ) : (
-            <ul className="plain yt-memory-list">
-              {library.map((t) => (
-                <li key={t.url} className={t.url === state.youtubeUrl ? 'active' : ''}>
-                  <button
-                    type="button"
-                    className="yt-play-btn"
-                    onClick={() => void openUrl(t.url, t.title)}
-                    onDoubleClick={() => handleRename(t)}
-                    title="Clique para tocar · Clique duplo para renomear"
-                  >
-                    <span className="yt-icon">{t.url === state.youtubeUrl ? '🔊' : '▶'}</span>
-                    <span className="yt-title">{t.title}</span>
-                  </button>
-                  <span className="row tight">
+            <ul className="plain yt-queue-list">
+              {queue.map((item, idx) => {
+                const isCurrent = idx === queueIndex
+                const isNext = nextQueueItem?.id === item.id
+                return (
+                  <li key={item.id} className={isCurrent ? 'active' : ''}>
                     <button
                       type="button"
-                      className={`icon-btn ghost ${t.isDefault ? 'on' : ''}`}
-                      title={t.isDefault ? 'Música padrão (abre sozinha ao iniciar)' : 'Definir como música padrão'}
-                      onClick={() => setLibrary(setDefaultTrack(t.url))}
+                      className="yt-queue-btn"
+                      onClick={() => playFromQueue(item)}
+                      title={`${item.title}${item.channel ? ` — ${item.channel}` : ''}`}
                     >
-                      {t.isDefault ? '★' : '☆'}
+                      <span className="yt-q-idx">{isCurrent ? '🔊' : String(idx + 1).padStart(2, '0')}</span>
+                      <img
+                        src={`https://i.ytimg.com/vi/${item.id}/default.jpg`}
+                        alt=""
+                        className="yt-q-thumb"
+                        loading="lazy"
+                      />
+                      <span className="yt-q-meta">
+                        <span className="yt-title">{item.title}</span>
+                        {item.channel && <small className="muted yt-title">{item.channel}</small>}
+                      </span>
+                      {isNext && <span className="yt-next-badge">A seguir</span>}
+                      {item.duration && <small className="muted yt-q-dur">{item.duration}</small>}
                     </button>
-                    <button
-                      type="button"
-                      className={`icon-btn ghost ${t.favorite ? 'on' : ''}`}
-                      title={t.favorite ? 'Remover dos favoritos' : 'Fixar nos favoritos'}
-                      onClick={() => setLibrary(toggleFavoriteTrack(t.url))}
-                    >
-                      📌
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn ghost"
-                      title="Renomear"
-                      onClick={() => handleRename(t)}
-                    >
-                      ✎
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn ghost"
-                      title="Remover da memória"
-                      onClick={() => {
-                        setLibrary(removeTrack(t.url))
-                        if (state.youtubeUrl === t.url) {
-                          update({ youtubeUrl: '' })
-                          setDraft('')
-                        }
-                      }}
-                    >
-                      ✕
-                    </button>
-                  </span>
-                </li>
-              ))}
+                  </li>
+                )
+              })}
             </ul>
           )}
         </div>
       )}
 
+      {/* Sugestão de 1 clique quando há playlist vinculada ao Tópico filtrado */}
+      {topicTrackSuggestion && activeFilterTopic && (
+        <div className="yt-topic-suggest">
+          <span className="dot" style={{ background: activeFilterTopic.color }} />
+          <span className="yt-suggest-text">
+            Playlist de <strong>{activeFilterTopic.name}</strong>: {topicTrackSuggestion.title}
+          </span>
+          <button
+            type="button"
+            className="chip active"
+            style={{ padding: '2px 8px', fontSize: 11 }}
+            onClick={() => void playTrack(topicTrackSuggestion.url, { title: topicTrackSuggestion.title })}
+          >
+            ▶ Tocar
+          </button>
+        </div>
+      )}
+
+      {/* Formulário recolhível para adicionar novo link (`＋`) */}
+      {showAdd && (
+        <form className="yt-add-panel" onSubmit={handleAddSubmit}>
+          <div className="row tight">
+            <input
+              autoFocus
+              placeholder="Cole o link do vídeo ou playlist do YouTube…"
+              value={draftUrl}
+              onChange={(e) => setDraftUrl(e.target.value)}
+            />
+            <button type="submit" className="primary" disabled={!draftUrl.trim()}>
+              Tocar
+            </button>
+          </div>
+          <div className="row tight">
+            <input
+              placeholder="Nome / apelido (opcional — busca automático)"
+              value={draftTitle}
+              onChange={(e) => setDraftTitle(e.target.value)}
+              style={{ flex: 1, minWidth: 110 }}
+            />
+            <select
+              value={draftCat}
+              onChange={(e) => setDraftCat(e.target.value as TrackCategory)}
+              title="Categoria / humor"
+            >
+              {TRACK_CATEGORIES.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.icon} {c.label}
+                </option>
+              ))}
+            </select>
+            <TopicSelect value={addTopicId} onChange={setDraftTopic} />
+          </div>
+        </form>
+      )}
+
+      {/* Faixa rápida de categorias + chips (quando a memória está fechada) */}
+      {!showMemory && !showAdd && library.length > 0 && (
+        <div className="yt-quick-strip">
+          <div className="yt-chips">
+            {filteredTracks.slice(0, 8).map((t) => {
+              const c = categoryInfo(t.category)
+              return (
+                <button
+                  key={t.url}
+                  type="button"
+                  className={`chip yt-chip ${t.url === state.youtubeUrl ? 'active' : ''}`}
+                  onClick={() => void playTrack(t.url, { title: t.title })}
+                  title={`${t.title} (${c.label})`}
+                >
+                  <span>{t.isDefault ? '★' : t.favorite ? '📌' : c.icon}</span>
+                  <span className="yt-chip-label">{t.title}</span>
+                </button>
+              )
+            })}
+            {filteredTracks.length === 0 && filter && (
+              <button
+                type="button"
+                className="chip small"
+                onClick={() => setIgnoreTopicFilter(true)}
+              >
+                Nenhuma música neste tópico · Ver todas ({library.length})
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Painel de Memória com Pastas/Categorias de Humor e edição de Tópico */}
+      {showMemory && (
+        <div ref={memoryScrollRef} className="yt-memory">
+          <div className="row between" style={{ flexWrap: 'wrap', gap: 6 }}>
+            <div className="row tight" style={{ flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className={`chip yt-cat-pill ${catFilter === 'all' ? 'active' : ''}`}
+                onClick={() => setCatFilter('all')}
+              >
+                Todas ({library.length})
+              </button>
+              {TRACK_CATEGORIES.map((c) => {
+                const count = library.filter((t) => (t.category ?? 'other') === c.id).length
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    className={`chip yt-cat-pill ${catFilter === c.id ? 'active' : ''}`}
+                    onClick={() => setCatFilter(c.id)}
+                  >
+                    {c.icon} {c.label}
+                    {count > 0 ? ` (${count})` : ''}
+                  </button>
+                )
+              })}
+            </div>
+            {filter && (
+              <button
+                type="button"
+                className={`chip yt-cat-pill ${!ignoreTopicFilter ? 'active' : ''}`}
+                onClick={() => setIgnoreTopicFilter((v) => !v)}
+                title="Alternar entre só o tópico filtrado ou todas as músicas"
+              >
+                {ignoreTopicFilter ? 'Mostrando todas' : 'Só do tópico'}
+              </button>
+            )}
+          </div>
+
+          {filteredTracks.length === 0 ? (
+            <p className="muted small" style={{ margin: '6px 0' }}>
+              Nenhuma música nesta categoria. Clique em <strong>＋</strong> para adicionar uma.
+            </p>
+          ) : (
+            <ul className="plain yt-memory-list">
+              {filteredTracks.map((t) => {
+                const c = categoryInfo(t.category)
+                const topic = t.topicId ? byId.get(t.topicId) : undefined
+                return (
+                  <li key={t.url} className={t.url === state.youtubeUrl ? 'active' : ''}>
+                    {editingUrl === t.url ? (
+                      <TrackInlineEdit
+                        track={t}
+                        onSave={(patch) => {
+                          void updateTrackMeta(t.url, patch)
+                          setEditingUrl(null)
+                        }}
+                        onCancel={() => setEditingUrl(null)}
+                      />
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="yt-play-btn"
+                          onClick={() => void playTrack(t.url, { title: t.title })}
+                          title="Clique para tocar"
+                        >
+                          <span className="yt-icon">{t.url === state.youtubeUrl ? '🔊' : c.icon}</span>
+                          <span className="yt-title">{t.title}</span>
+                        </button>
+                        <TopicTag topic={topic} />
+                        <span className="row tight">
+                          <button
+                            type="button"
+                            className={`icon-btn ghost ${t.isDefault ? 'on' : ''}`}
+                            title={t.isDefault ? 'Música padrão (abre ao iniciar)' : 'Definir como música padrão'}
+                            onClick={() => void setDefaultTrack(t.url)}
+                          >
+                            {t.isDefault ? '★' : '☆'}
+                          </button>
+                          <button
+                            type="button"
+                            className={`icon-btn ghost ${t.favorite ? 'on' : ''}`}
+                            title={t.favorite ? 'Remover dos favoritos' : 'Fixar nos favoritos'}
+                            onClick={() => void toggleFavoriteTrack(t.url)}
+                          >
+                            📌
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn ghost"
+                            title="Editar nome, categoria e tópico"
+                            onClick={() => setEditingUrl(t.url)}
+                          >
+                            ✎
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn ghost"
+                            title="Remover da memória"
+                            onClick={() => {
+                              void removeTrack(t.url)
+                              if (state.youtubeUrl === t.url) update({ youtubeUrl: '' })
+                            }}
+                          >
+                            ✕
+                          </button>
+                        </span>
+                      </>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {/* Player customizado (vídeo com hover instantâneo + mini-player completo no modo só áudio) */}
       {embed ? (
-        <iframe
-          className="yt-frame"
-          src={embed}
-          title="YouTube"
-          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-          referrerPolicy="strict-origin-when-cross-origin"
-          allowFullScreen
+        <YouTubePlayer
+          url={state.youtubeUrl}
+          audioOnly={audioOnly}
+          autoplay={userInitiated}
+          trackTitle={currentQueueItem?.title || currentTrack?.title}
+          categoryIcon={currentCat.icon}
+          categoryLabel={currentCat.label}
+          topic={currentTopic}
+          thumb={thumb}
+          onExitAudioOnly={() => setConfig({ audioOnly: false })}
+          onPrev={() => stepTrack(-1)}
+          onNext={() => stepTrack(1)}
+          onVideoChange={(vid) => setLiveVideoId(vid)}
+          handleRef={playerHandleRef}
         />
       ) : (
         <div className="yt-empty muted">
-          {state.youtubeUrl ? 'Link do YouTube inválido.' : 'Nenhum vídeo selecionado. Escolha um da memória ou cole um link acima.'}
+          <div className="stack" style={{ alignItems: 'center', gap: 8 }}>
+            <span>
+              {state.youtubeUrl ? 'Link do YouTube inválido.' : 'Nenhuma música selecionada.'}
+            </span>
+            <button type="button" className="primary" onClick={() => setShowAdd(true)}>
+              ＋ Adicionar música ou playlist
+            </button>
+          </div>
         </div>
       )}
     </div>
+  )
+}
+
+function TrackInlineEdit({
+  track,
+  onSave,
+  onCancel,
+}: {
+  track: SavedTrack
+  onSave: (patch: { title: string; category: TrackCategory; topicId: string }) => void
+  onCancel: () => void
+}) {
+  const [title, setTitle] = useState(track.title)
+  const [category, setCategory] = useState<TrackCategory>(track.category ?? 'other')
+  const [topicId, setTopicId] = useState(track.topicId ?? '')
+
+  return (
+    <form
+      className="row tight"
+      style={{ flex: 1, minWidth: 0 }}
+      onSubmit={(e) => {
+        e.preventDefault()
+        onSave({ title, category, topicId })
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') onCancel()
+      }}
+    >
+      <input
+        autoFocus
+        value={title}
+        onChange={(e) => setTitle(e.target.value)}
+        style={{ flex: 1, minWidth: 90 }}
+      />
+      <select value={category} onChange={(e) => setCategory(e.target.value as TrackCategory)}>
+        {TRACK_CATEGORIES.map((c) => (
+          <option key={c.id} value={c.id}>
+            {c.icon} {c.label}
+          </option>
+        ))}
+      </select>
+      <TopicSelect value={topicId} onChange={setTopicId} />
+      <button type="submit" className="icon-btn" title="Salvar">
+        ✓
+      </button>
+      <button type="button" className="icon-btn ghost" title="Cancelar" onClick={onCancel}>
+        ✕
+      </button>
+    </form>
   )
 }

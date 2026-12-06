@@ -5,6 +5,8 @@ use tauri::Manager;
 mod desktop;
 #[cfg(desktop)]
 mod google;
+#[cfg(desktop)]
+mod youtube;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -33,6 +35,7 @@ pub fn run() {
         google::google_access_token,
         google::google_status,
         google::google_disconnect,
+        youtube::youtube_playlist,
       ])
       .on_window_event(desktop::on_window_event);
   }
