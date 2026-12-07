@@ -60,6 +60,13 @@ export interface HabitLog {
 
 export type BulletType = 'task' | 'event' | 'note'
 export type BulletStatus = 'open' | 'done' | 'migrated' | 'cancelled'
+export type BulletSignifier = 'priority' | 'idea'
+
+export interface BulletSubtask {
+  id: string
+  text: string
+  done: boolean
+}
 
 export interface Bullet {
   id: string
@@ -69,6 +76,14 @@ export interface Bullet {
   text: string
   topicId?: string
   createdAt: number
+  /** Signifier do método BuJo: ★ (priority) ou ! (idea) */
+  signifier?: BulletSignifier
+  /** Subtarefas / passos internos de uma tarefa */
+  subtasks?: BulletSubtask[]
+  /** Data para a qual a tarefa foi agendada (<) ou migrada (>) */
+  scheduledTo?: string
+  /** ID da cópia criada no dia destino ao migrar (permite desfazer com 1 clique) */
+  migratedToId?: string
   /** Evento: horário "HH:MM" de início e de fim. Sem horário = dia inteiro. */
   time?: string
   endTime?: string
@@ -83,6 +98,17 @@ export interface Bullet {
    * que mudaram de valor; este sempre muda, então o hook sabe que não foi você.
    */
   gcalSync?: string
+}
+
+export type DailyMood = 'great' | 'good' | 'ok' | 'low'
+
+export interface DailyReflection {
+  /** Data local no formato YYYY-MM-DD */
+  id: string
+  morning?: string
+  evening?: string
+  mood?: DailyMood
+  updatedAt: number
 }
 
 export interface Note {
@@ -173,6 +199,7 @@ export const db = new Dexie('BulletPointDB') as Dexie & {
   notes: EntityTable<Note, 'id'>
   focusSessions: EntityTable<FocusSession, 'id'>
   youtubeTracks: EntityTable<YouTubeTrack, 'id'>
+  dailyReflections: EntityTable<DailyReflection, 'id'>
 }
 
 // Apenas campos indexados aparecem aqui (os demais são salvos normalmente).
@@ -193,6 +220,10 @@ db.version(2).stores({
 db.version(3).stores({
   youtubeTracks: 'id, url, topicId, lastUsedAt',
 })
+// v4: Reflexão diária AM/PM e humor do dia sincronizados na nuvem.
+db.version(4).stores({
+  dailyReflections: 'id',
+})
 
 // Em desenvolvimento, permite inspecionar o banco pelo console do navegador: `db.habits.toArray()`
 if (import.meta.env.DEV) (globalThis as Record<string, unknown>).db = db
@@ -206,5 +237,6 @@ export const TABLES = [
   'notes',
   'focusSessions',
   'youtubeTracks',
+  'dailyReflections',
 ] as const
 export type TableName = (typeof TABLES)[number]

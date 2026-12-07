@@ -111,12 +111,36 @@ export function maxStreak(doneDates: Set<string>): number {
   return best
 }
 
-/** Migra uma tarefa: marca como migrada (>) e cria uma cópia aberta no dia destino. */
-export async function migrateBullet(b: Bullet, toDate: string) {
+/** Migra (>) ou agenda (<) uma tarefa para outra data, preservando signifier e subtarefas. */
+export async function migrateBullet(b: Bullet, toDate: string): Promise<string> {
+  const copyId = uid()
   await db.transaction('rw', db.bullets, async () => {
-    await db.bullets.update(b.id, { status: 'migrated' })
-    // A cópia é um item novo: não leva o vínculo com o Google Agenda.
-    const { gcalId: _id, gcalDirty: _dirty, ...rest } = b
-    await db.bullets.add({ ...rest, id: uid(), date: toDate, status: 'open', createdAt: Date.now() })
+    await db.bullets.update(b.id, { status: 'migrated', scheduledTo: toDate, migratedToId: copyId })
+    // A cópia é um item novo: não leva o vínculo com o Google Agenda nem metadados de migração.
+    const { gcalId: _id, gcalDirty: _dirty, scheduledTo: _sched, migratedToId: _copy, ...rest } = b
+    await db.bullets.add({
+      ...rest,
+      id: copyId,
+      date: toDate,
+      status: 'open',
+      createdAt: Date.now(),
+      subtasks: b.subtasks?.map((st) => ({ ...st, id: uid() })),
+    })
+  })
+  return copyId
+}
+
+/** Desfaz uma migração/agendamento: reabre a tarefa no dia original e remove a cópia no dia destino. */
+export async function undoMigrateBullet(b: Bullet) {
+  await db.transaction('rw', db.bullets, async () => {
+    await db.bullets.update(b.id, { status: 'open', scheduledTo: undefined, migratedToId: undefined })
+    if (b.migratedToId) {
+      await db.bullets.delete(b.migratedToId)
+    } else if (b.scheduledTo) {
+      const dup = (await db.bullets.where('date').equals(b.scheduledTo).toArray()).find(
+        (x) => x.type === 'task' && x.status === 'open' && x.text === b.text,
+      )
+      if (dup) await db.bullets.delete(dup.id)
+    }
   })
 }

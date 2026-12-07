@@ -18,7 +18,7 @@ Lista viva: marque com `[x]` o que terminar e mova para `VERSOES.md`. A ordem é
 
 - [x] **Módulo 1 — ▶ YouTube**: player customizado 16:9 proporcional com hover instantâneo, configurações completas (velocidade, legendas + tradução automática, repetir, aleatório, abrir no YouTube), fila de playlist + "A seguir", modo Só Áudio compacto com auto-redimensionamento, atalhos de teclado, ícones SVG e sincronização da memória na nuvem (0.1.9).
 - [x] **Módulo 2 — ⏱ Foco**: anel circular SVG, presets rápidos, ciclo Pomodoro automático (`● ● ○ ○`), meta diária editável, som ambiente offline (Chuva/Marrom/Rosa com auto-pausa), `+5m`, check-in pós-sessão, registro manual com hora de início/término e edição inline de sessões.
-- [ ] **Módulo 3 — • Diário**: tarefas, eventos com horário, notas rápidas, edição e migração.
+- [x] **Módulo 3 — • Diário**: Rapid Logging por prefixo (`-`, `o HH:MM`, `*`, `!`), signifiers `★`/`!`, subtarefas (`↖`/`↘`), agendamento `<` + desfazer migração `↩`, revisão noturna, reflexão AM/PM com humor sincronizada na nuvem, busca em todas as datas, botão `▶ Focar` e topo/composer minimalistas.
 - [ ] **Módulo 4 — 📅 Calendário**: visão mensal/agenda, integração visual com Diário e Google Agenda.
 - [x] **Módulo 5 — ✔ Hábitos**: padrão TickTick (Grade/Lista, 7 dias com anel circular, painel lateral com 6 cartões, Melhor sequência, calendário mensal, gráfico Metas diárias, frações, meta + mínimo, data de início e lembretes) (0.1.8).
 - [ ] **Módulo 6 — ✎ Notas**: organização, busca, fixar no topo, checklists e formatação.
