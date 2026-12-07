@@ -1,7 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { db } from '../db/db'
+import { db, type FocusRating } from '../db/db'
 import { toISODate, uid } from '../lib/date'
 import { getDefaultYouTubeUrl } from '../lib/youtube'
+import { ambientAudio } from './ambientAudio'
 
 /**
  * Estado global do foco. Fica fora das janelas para que o cronômetro
@@ -16,6 +17,15 @@ export interface FocusState {
   mode: 'stopwatch' | 'pomodoro' | 'break'
   pomodoroMin: number
   breakMin: number
+  extraSec: number
+  shortBreakMin: number
+  longBreakMin: number
+  cyclesTarget: number
+  cycleCount: number
+  autoStartBreak: boolean
+  autoStartFocus: boolean
+  pauseAmbientOnBreak: boolean
+  dailyGoalMin: number
   topicId: string
   taskId: string
   completeTaskOnFinish: boolean
@@ -28,9 +38,18 @@ const INITIAL: FocusState = {
   sessionStart: null,
   runStart: null,
   accumulated: 0,
-  mode: 'stopwatch',
+  mode: 'pomodoro',
   pomodoroMin: 25,
   breakMin: 5,
+  extraSec: 0,
+  shortBreakMin: 5,
+  longBreakMin: 15,
+  cyclesTarget: 4,
+  cycleCount: 0,
+  autoStartBreak: false,
+  autoStartFocus: false,
+  pauseAmbientOnBreak: true,
+  dailyGoalMin: 120,
   topicId: '',
   taskId: '',
   completeTaskOnFinish: true,
@@ -41,16 +60,33 @@ const INITIAL: FocusState = {
 const STORAGE_KEY = 'bp-focus'
 const MIN_SAVE_SEC = 10
 
+interface ManualSessionInput {
+  minutes?: number
+  startedAt?: number
+  durationSec?: number
+  label: string
+  topicId?: string
+  rating?: FocusRating
+  note?: string
+}
+
 interface FocusApi {
   state: FocusState
   elapsed: number
   /** Segundos restantes no pomodoro ou pausa (null no modo cronômetro) */
   remaining: number | null
+  /** ID da última sessão concluída aguardando check-in opcional */
+  lastFinishedId: string | null
   update: (patch: Partial<FocusState>) => void
   start: () => void
   pause: () => void
-  finish: () => Promise<void>
+  finish: (opts?: { fromTimer?: boolean }) => Promise<void>
   discard: () => void
+  extend: (minutes: number) => void
+  resetCycle: () => void
+  dismissCheckin: () => void
+  saveCheckin: (id: string, rating: FocusRating, note?: string) => Promise<void>
+  addManualSession: (input: ManualSessionInput) => Promise<void>
 }
 
 const FocusCtx = createContext<FocusApi | null>(null)
@@ -66,17 +102,22 @@ function load(): FocusState {
   }
 }
 
-function beep() {
+function beep(isBreakDone = false) {
   try {
     const ctx = new AudioContext()
-    const osc = ctx.createOscillator()
-    const gain = ctx.createGain()
-    osc.frequency.value = 880
-    gain.gain.setValueAtTime(0.2, ctx.currentTime)
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 1.2)
-    osc.connect(gain).connect(ctx.destination)
-    osc.start()
-    osc.stop(ctx.currentTime + 1.2)
+    const notes = isBreakDone ? [660, 880] : [880, 1100]
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator()
+      const gain = ctx.createGain()
+      const t0 = ctx.currentTime + i * 0.22
+      osc.type = 'sine'
+      osc.frequency.value = freq
+      gain.gain.setValueAtTime(0.18, t0)
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.55)
+      osc.connect(gain).connect(ctx.destination)
+      osc.start(t0)
+      osc.stop(t0 + 0.56)
+    })
   } catch {
     /* sem áudio disponível */
   }
@@ -85,6 +126,7 @@ function beep() {
 export function FocusProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<FocusState>(load)
   const [now, setNow] = useState(() => Date.now())
+  const [lastFinishedId, setLastFinishedId] = useState<string | null>(null)
   const finishing = useRef(false)
 
   useEffect(() => {
@@ -100,8 +142,13 @@ export function FocusProvider({ children }: { children: ReactNode }) {
   const elapsed =
     state.accumulated + (state.status === 'running' && state.runStart ? (now - state.runStart) / 1000 : 0)
   const targetMin = state.mode === 'break' ? state.breakMin : state.pomodoroMin
-  const target = targetMin * 60
+  const target = targetMin * 60 + (state.extraSec || 0)
   const remaining = state.mode === 'pomodoro' || state.mode === 'break' ? Math.max(0, target - elapsed) : null
+
+  // Pausa suavemente o som ambiente quando entra em pausa (se habilitado)
+  useEffect(() => {
+    ambientAudio.setPaused(Boolean(state.pauseAmbientOnBreak && state.mode === 'break'))
+  }, [state.pauseAmbientOnBreak, state.mode])
 
   const update = useCallback((patch: Partial<FocusState>) => setState((s) => ({ ...s, ...patch })), [])
 
@@ -129,58 +176,146 @@ export function FocusProvider({ children }: { children: ReactNode }) {
     sessionStart: null,
     runStart: null,
     accumulated: 0,
+    extraSec: 0,
   })
 
-  const finish = useCallback(async () => {
-    if (finishing.current) return
-    finishing.current = true
-    try {
-      const s = state
-      if (s.mode === 'break') {
-        setState((prev) => ({ ...reset(prev), mode: 'pomodoro' }))
-        return
+  const finish = useCallback(
+    async (opts?: { fromTimer?: boolean }) => {
+      if (finishing.current) return
+      finishing.current = true
+      try {
+        const s = state
+        if (s.mode === 'break') {
+          const shouldAuto = Boolean(opts?.fromTimer && s.autoStartFocus)
+          const t = Date.now()
+          if (shouldAuto) setNow(t)
+          setState((prev) => ({
+            ...reset(prev),
+            mode: 'pomodoro',
+            cycleCount: prev.cycleCount >= prev.cyclesTarget ? 0 : prev.cycleCount,
+            ...(shouldAuto ? { status: 'running', runStart: t, sessionStart: t } : {}),
+          }))
+          return
+        }
+
+        const total = s.accumulated + (s.status === 'running' && s.runStart ? (Date.now() - s.runStart) / 1000 : 0)
+        let savedId: string | null = null
+        if (s.sessionStart && total >= MIN_SAVE_SEC) {
+          savedId = uid()
+          await db.focusSessions.add({
+            id: savedId,
+            topicId: s.topicId || undefined,
+            label: s.label.trim(),
+            youtubeUrl: s.youtubeUrl || undefined,
+            startedAt: s.sessionStart,
+            durationSec: Math.round(total),
+            date: toISODate(new Date(s.sessionStart)),
+          })
+          setLastFinishedId(savedId)
+        }
+        if (s.taskId && s.completeTaskOnFinish) {
+          await db.bullets.update(s.taskId, { status: 'done' })
+        }
+
+        // No modo Pomodoro: avança o ciclo e prepara pausa curta ou longa
+        if (s.mode === 'pomodoro') {
+          const nextCycle = s.cycleCount + 1
+          const isLong = nextCycle >= s.cyclesTarget
+          const nextBreakMin = isLong ? s.longBreakMin : s.shortBreakMin
+          const shouldAutoBreak = Boolean(opts?.fromTimer && s.autoStartBreak)
+          const t = Date.now()
+          if (shouldAutoBreak) setNow(t)
+
+          setState((prev) => ({
+            ...reset(prev),
+            mode: 'break',
+            breakMin: nextBreakMin,
+            cycleCount: nextCycle,
+            taskId: s.completeTaskOnFinish ? '' : prev.taskId,
+            ...(shouldAutoBreak ? { status: 'running', runStart: t, sessionStart: t } : {}),
+          }))
+        } else {
+          setState((prev) => ({ ...reset(prev), taskId: s.completeTaskOnFinish ? '' : prev.taskId }))
+        }
+      } finally {
+        finishing.current = false
       }
-      const total = s.accumulated + (s.status === 'running' && s.runStart ? (Date.now() - s.runStart) / 1000 : 0)
-      if (s.sessionStart && total >= MIN_SAVE_SEC) {
-        await db.focusSessions.add({
-          id: uid(),
-          topicId: s.topicId || undefined,
-          label: s.label.trim(),
-          youtubeUrl: s.youtubeUrl || undefined,
-          startedAt: s.sessionStart,
-          durationSec: Math.round(total),
-          date: toISODate(new Date(s.sessionStart)),
-        })
-      }
-      if (s.taskId && s.completeTaskOnFinish) {
-        await db.bullets.update(s.taskId, { status: 'done' })
-      }
-      setState((prev) => ({ ...reset(prev), taskId: s.completeTaskOnFinish ? '' : prev.taskId }))
-    } finally {
-      finishing.current = false
-    }
-  }, [state])
+    },
+    [state],
+  )
 
   const discard = useCallback(() => setState(reset), [])
+  const extend = useCallback(
+    (minutes: number) => setState((s) => ({ ...s, extraSec: (s.extraSec || 0) + minutes * 60 })),
+    [],
+  )
+  const resetCycle = useCallback(() => setState((s) => ({ ...s, cycleCount: 0 })), [])
+  const dismissCheckin = useCallback(() => setLastFinishedId(null), [])
 
-  // Pomodoro ou Pausa terminou → salva e avisa.
+  const saveCheckin = useCallback(async (id: string, rating: FocusRating, note?: string) => {
+    await db.focusSessions.update(id, {
+      rating,
+      note: note?.trim() || undefined,
+    })
+    setLastFinishedId(null)
+  }, [])
+
+  const addManualSession = useCallback(async (input: ManualSessionInput) => {
+    const durSec =
+      input.durationSec && input.durationSec >= 60
+        ? Math.round(input.durationSec)
+        : Math.max(1, Math.round(input.minutes ?? 25)) * 60
+    const startedAt = input.startedAt ?? Date.now() - durSec * 1000
+    await db.focusSessions.add({
+      id: uid(),
+      topicId: input.topicId || undefined,
+      label: input.label.trim() || 'Sessão manual',
+      startedAt,
+      durationSec: durSec,
+      date: toISODate(new Date(startedAt)),
+      rating: input.rating,
+      note: input.note?.trim() || undefined,
+    })
+  }, [])
+
+  // Pomodoro ou Pausa terminou → salva, avisa e transita o ciclo.
   useEffect(() => {
     if (state.status === 'running' && remaining === 0) {
-      beep()
+      const isBreak = state.mode === 'break'
+      beep(isBreak)
       if ('Notification' in window && Notification.permission === 'granted') {
-        if (state.mode === 'break') {
+        if (isBreak) {
           new Notification('Pausa concluída!', { body: 'Hora de voltar ao foco.' })
         } else {
-          new Notification('Pomodoro concluído!', { body: state.label || 'Hora de uma pausa.' })
+          const nextCycle = state.cycleCount + 1
+          const isLong = nextCycle >= state.cyclesTarget
+          new Notification(isLong ? 'Ciclo concluído! Pausa longa.' : 'Pomodoro concluído!', {
+            body: state.label || (isLong ? `Descanse ${state.longBreakMin} min.` : `Pausa de ${state.shortBreakMin} min.`),
+          })
         }
       }
-      void finish()
+      void finish({ fromTimer: true })
     }
-  }, [remaining, state.status, state.mode, state.label, finish])
+  }, [remaining, state.status, state.mode, state.label, state.cycleCount, state.cyclesTarget, state.longBreakMin, state.shortBreakMin, finish])
 
   const api = useMemo(
-    () => ({ state, elapsed, remaining, update, start, pause, finish, discard }),
-    [state, elapsed, remaining, update, start, pause, finish, discard],
+    () => ({
+      state,
+      elapsed,
+      remaining,
+      lastFinishedId,
+      update,
+      start,
+      pause,
+      finish,
+      discard,
+      extend,
+      resetCycle,
+      dismissCheckin,
+      saveCheckin,
+      addManualSession,
+    }),
+    [state, elapsed, remaining, lastFinishedId, update, start, pause, finish, discard, extend, resetCycle, dismissCheckin, saveCheckin, addManualSession],
   )
   return <FocusCtx.Provider value={api}>{children}</FocusCtx.Provider>
 }

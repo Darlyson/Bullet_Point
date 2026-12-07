@@ -108,6 +108,8 @@ export interface YouTubeTrack {
   lastUsedAt: number
 }
 
+export type FocusRating = 'focused' | 'ok' | 'distracted'
+
 export interface FocusSession {
   id: string
   topicId?: string
@@ -116,6 +118,8 @@ export interface FocusSession {
   startedAt: number
   durationSec: number
   date: string
+  rating?: FocusRating
+  note?: string
 }
 
 /** Tipos de janela que podem ser colocadas no espaço de trabalho. */
