@@ -24,7 +24,7 @@ Lista viva: marque com `[x]` o que terminar e mova para `VERSOES.md`. A ordem é
 - [x] **Módulo 6 — ✎ Notas**: templates/coleções BuJo, Markdown leve com `Ver` como padrão + barra de formatação, `[[Links entre notas]]` + backlinks, `→ Hoje` nos checklists, 10 cores de papel (escuros e médios com alto contraste), lista recolhível com prévia formatada, exportar `.md`, fechar nota `✕` e exclusão inline instantânea.
 - [x] **Módulo 7 — ☀ Hoje**: cockpit rápido do agora com saudação, barra única de progresso do dia (foco + hábitos + tarefas), intenção sincronizada com o Diário, destaque de próximo compromisso / ao vivo, puxar atrasadas em 1 clique, prioridades `★` com `▶ Focar`, hábitos em pílulas com frações/meta real e filtro `Só pendentes`.
 - [x] **Módulo 8 — ◆ Tópicos**: cards compactos em grade, paleta visual de cores sincronizada com hábitos e `+ Novo tópico…` em qualquer seletor (0.1.8).
-- [ ] **Módulo 9 — 📊 Gráficos**: visualização de evolução, comparativos e análises.
+- [x] **Módulo 9 — 📊 Gráficos**: 3 abas (`Geral` · `Foco` · `Hábitos & Humor`), mapa de calor de consistência, qualidade do foco (`🎯/😐/😵`), turno mais produtivo, foco por dia da semana, cálculo real de hábitos com frações/sequência (`🔥`) e humor do Diário com correlação (0.1.10).
 
 ## Depois (mobile)
 

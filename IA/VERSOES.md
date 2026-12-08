@@ -8,6 +8,28 @@ Formato: a mudança mais recente fica no topo. Cada item diz o que mudou **para 
 
 (nada ainda)
 
+## 0.1.10 (2026-12-08)
+
+### Novo
+- **Todos os 9 módulos do Bullet Point concluídos!**
+- **Módulo ⏱ Foco**:
+  - Anel circular SVG animado, abas limpas (**Pomodoro · Cronômetro · Pausa**) e presets rápidos (`15m`, `25m`, `50m`, `90m` / pausas `5m`, `10m`, `15m`).
+  - Ciclo automático de Pomodoro (`● ● ○ ○`) com pausa curta/longa, auto-início configurável no `⚙` e botão **`+5m`** para estender o bloco sem quebrar a sessão.
+  - Meta diária editável no topo, **som ambiente offline** via Web Audio API (**Chuva**, **Ruído Marrom**, **Ruído Rosa** com pausa automática no intervalo), **check-in pós-sessão** (`🎯 Focado / 😐 Médio / 😵 Distraído` + nota), registro **`+ Manual`** com hora de início e término, e edição inline (`✎`) de sessões gravadas.
+- **Módulo • Diário (método BuJo)**:
+  - **Rapid Logging por prefixo** (`- ` nota, `o HH:MM` evento, `* ` prioridade `★`, `! ` ideia), signifiers clicáveis (`★`/`!`), **subtarefas** com promover (`↖`) e tornar subtarefa (`↘`), agendamento `<` com **desfazer migração (`↩`)**, **🌙 Revisão Noturna**, **☀ Reflexão AM/PM + Humor do dia** (nova tabela `dailyReflections` sincronizada na nuvem), busca global (`🔍`), botão **`▶ Focar`** direto da tarefa e cabeçalho/composer minimalistas em 1 linha.
+- **Módulo 📅 Calendário**:
+  - **3 visualizações** (**Mês**, **Semana** com *timeblocking* e linha vermelha da hora atual, **Agenda** de 30 dias), **camadas ligáveis** (Eventos, Tarefas, Foco, Humor), **arraste nativo por ponteiro** compatível com WebView2 (reagenda dia, horário e faixa `Dia`), **eventos recorrentes** (Semanal/Mensal), botão **`↻` de sincronização Google Agenda** direto no topo, edição completa com início/fim e aba **Metas do mês** (*BuJo Monthly Log*).
+- **Módulo ✎ Notas**:
+  - Modo **`Ver` como padrão** ao navegar entre notas (e `Editar` ao criar nova), renderizador Markdown leve + barra de formatação (`H1`, `H2`, **B**, *I*, `</>`, `•`, `☑`, `[[Link]]`), **templates / coleções BuJo**, **links `[[Nota]]` + Backlinks**, botão **`→ Hoje`** nos checklists, **10 cores de papel** (5 escuros + 5 tons médios com alto contraste automático), prévia formatada nos cards da lista, lista recolhível (`◨`), fechar nota (`✕`), download `.md` corrigido e **exclusão inline instantânea** (sem travamento do `window.confirm`).
+- **Módulo ☀ Hoje**:
+  - Cockpit rápido do agora com saudação, barra única de progresso do dia (foco + hábitos + tarefas), intenção sincronizada com o Diário, card de **próximo compromisso / ao vivo**, puxar atrasadas em 1 clique, prioridades `★` com `▶ Focar`, hábitos em pílulas com cálculo real de frações/meta e filtro **`Só pendentes`**.
+- **Módulo 📊 Gráficos**:
+  - 3 abas (**Geral · Foco · Hábitos & Humor**), **mapa de calor de consistência**, qualidade do foco (`🎯/😐/😵`), turno mais produtivo, foco por dia da semana, cálculo real de hábitos com frações e sequência (`🔥`), humor do Diário com correlação e insights automáticos enriquecidos.
+
+### Melhorado
+- **Scrollbars finas (`6px`)** em todo o app e prevenção de barra de rolagem dupla em janelas com rolagem interna (`Calendário`, `Notas`, `YouTube`).
+
 ## 0.1.9 (2026-12-06)
 
 ### Novo

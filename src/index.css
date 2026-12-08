@@ -1424,6 +1424,25 @@ button.tag:hover, .tag.active { color: var(--text); border-color: var(--border-s
 .today-habit-val { font-size: 11px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; flex-shrink: 0; }
 .today-habit-pill.done .today-habit-val { color: #52d669; }
 
+/* ---------- gráficos (heatmap, barra segmentada de qualidade) ---------- */
+.stats-heatmap {
+  display: flex; flex-wrap: wrap; gap: 3px;
+  padding: 8px; border-radius: 9px; background: var(--surface-2); border: 1px solid var(--border);
+}
+.stats-heat-legend { display: inline-flex; align-items: center; gap: 3px; }
+.stats-heat-cell {
+  width: 12px; height: 12px; border-radius: 3px; background: var(--surface-3);
+  border: 1px solid rgba(255, 255, 255, 0.04);
+}
+.stats-heat-cell.lv-1 { background: rgba(57, 135, 229, 0.25); }
+.stats-heat-cell.lv-2 { background: rgba(57, 135, 229, 0.5); }
+.stats-heat-cell.lv-3 { background: rgba(57, 135, 229, 0.78); }
+.stats-heat-cell.lv-4 { background: #22c55e; }
+.stats-seg-bar {
+  display: flex; height: 9px; border-radius: 999px; overflow: hidden;
+  background: var(--surface-3); gap: 2px;
+}
+
 /* ---------- extras (diário, hábitos, notas) ---------- */
 .date-jump { width: 122px; font-size: 12px; padding: 2px 6px; color-scheme: dark; }
 .archived-box {
@@ -1438,7 +1457,8 @@ button.tag:hover, .tag.active { color: var(--text); border-color: var(--border-s
 
 /* ---------- gráficos ---------- */
 .chart { background: var(--surface); }
-.meter-row { display: grid; grid-template-columns: minmax(90px, 32%) 1fr 72px; align-items: center; gap: 8px; padding: 3px 0; }
+.meter-row { display: grid; grid-template-columns: minmax(90px, 30%) minmax(60px, 1fr) auto; align-items: center; gap: 8px; padding: 3px 0; }
+.meter-row .num { text-align: right; white-space: nowrap; }
 .meter-label { display: flex; align-items: center; gap: 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .meter { height: 10px; background: var(--surface-2); border-radius: 4px; overflow: hidden; }
 .meter > span { display: block; height: 100%; border-radius: 0 4px 4px 0; }
