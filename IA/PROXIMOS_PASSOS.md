@@ -22,7 +22,7 @@ Lista viva: marque com `[x]` o que terminar e mova para `VERSOES.md`. A ordem é
 - [x] **Módulo 4 — 📅 Calendário**: 3 visões (Mês, Semana com timeblocking + linha da hora atual, Agenda), camadas ligáveis (Eventos, Tarefas, Foco, Humor), arraste nativo por ponteiro (dia ↔ horário ↔ faixa Dia), eventos recorrentes, botão de sync Google Agenda (`↻`), edição completa, Metas do mês (BuJo Monthly Log) e painel lateral adaptativo com auto-recolhimento.
 - [x] **Módulo 5 — ✔ Hábitos**: padrão TickTick (Grade/Lista, 7 dias com anel circular, painel lateral com 6 cartões, Melhor sequência, calendário mensal, gráfico Metas diárias, frações, meta + mínimo, data de início e lembretes) (0.1.8).
 - [x] **Módulo 6 — ✎ Notas**: templates/coleções BuJo, Markdown leve com `Ver` como padrão + barra de formatação, `[[Links entre notas]]` + backlinks, `→ Hoje` nos checklists, 10 cores de papel (escuros e médios com alto contraste), lista recolhível com prévia formatada, exportar `.md`, fechar nota `✕` e exclusão inline instantânea.
-- [ ] **Módulo 7 — ☀ Hoje**: painel de controle do dia (agenda, hábitos e tarefas rápidas).
+- [x] **Módulo 7 — ☀ Hoje**: cockpit rápido do agora com saudação, barra única de progresso do dia (foco + hábitos + tarefas), intenção sincronizada com o Diário, destaque de próximo compromisso / ao vivo, puxar atrasadas em 1 clique, prioridades `★` com `▶ Focar`, hábitos em pílulas com frações/meta real e filtro `Só pendentes`.
 - [x] **Módulo 8 — ◆ Tópicos**: cards compactos em grade, paleta visual de cores sincronizada com hábitos e `+ Novo tópico…` em qualquer seletor (0.1.8).
 - [ ] **Módulo 9 — 📊 Gráficos**: visualização de evolução, comparativos e análises.
 

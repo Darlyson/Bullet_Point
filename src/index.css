@@ -1375,6 +1375,55 @@ button.tag:hover, .tag.active { color: var(--text); border-color: var(--border-s
   }
 }
 
+/* ---------- hoje (cockpit rápido do agora) ---------- */
+.today-win { display: flex; flex-direction: column; gap: 10px; }
+.today-greet { font-size: 16px; font-weight: 700; line-height: 1.2; }
+.today-progress-card {
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px;
+  padding: 9px 10px; display: flex; flex-direction: column; gap: 6px;
+}
+.today-pills {
+  display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: 6px; font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.today-intention {
+  background: rgba(255, 255, 255, 0.025) !important; border: 1px dashed var(--border) !important;
+  border-radius: 8px; padding: 6px 9px; font-size: 12px;
+}
+.today-intention:focus { border-style: solid !important; border-color: rgba(57, 135, 229, 0.5) !important; }
+.today-spotlight {
+  display: flex; align-items: center; gap: 7px; padding: 7px 10px; border-radius: 9px;
+  background: rgba(57, 135, 229, 0.12); border: 1px solid rgba(57, 135, 229, 0.35);
+  font-size: 12px;
+}
+.today-spotlight.live {
+  background: rgba(12, 163, 12, 0.14); border-color: rgba(12, 163, 12, 0.42);
+}
+.today-spot-badge {
+  font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 999px;
+  background: rgba(57, 135, 229, 0.24); color: var(--accent); flex-shrink: 0;
+}
+.today-spotlight.live .today-spot-badge { background: rgba(12, 163, 12, 0.25); color: #52d669; }
+.today-sec { display: flex; flex-direction: column; gap: 4px; }
+.today-sec h4 { margin: 0 0 2px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+.today-task-row {
+  display: flex; align-items: center; gap: 6px; padding: 4px 5px; border-radius: 7px; font-size: 13px;
+}
+.today-task-row:hover { background: var(--surface-2); }
+.today-task-row.prio { background: rgba(250, 178, 25, 0.06); }
+.today-row-actions { display: inline-flex; gap: 1px; opacity: 0; transition: opacity 0.12s ease; }
+.today-task-row:hover .today-row-actions { opacity: 1; }
+.today-habits-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(135px, 1fr)); gap: 5px; }
+.today-habit-pill {
+  display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 8px;
+  background: var(--surface-2); border: 1px solid var(--border); font-size: 12px;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.today-habit-pill:hover { border-color: var(--border-strong); }
+.today-habit-pill.done { background: rgba(12, 163, 12, 0.12); border-color: rgba(12, 163, 12, 0.35); color: var(--text-2); }
+.today-habit-val { font-size: 11px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.today-habit-pill.done .today-habit-val { color: #52d669; }
+
 /* ---------- extras (diário, hábitos, notas) ---------- */
 .date-jump { width: 122px; font-size: 12px; padding: 2px 6px; color-scheme: dark; }
 .archived-box {
