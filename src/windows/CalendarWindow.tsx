@@ -101,9 +101,6 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
   const [showLayersMenu, setShowLayersMenu] = useState(false)
   const [detailTab, setDetailTab] = useState<'day' | 'month'>('day')
   const [editingId, setEditingId] = useState<string | null>(null)
-  const [isShortNarrow, setIsShortNarrow] = useState(false)
-  const [manualDetailOverride, setManualDetailOverride] = useState<boolean | null>(null)
-  const calWinRef = useRef<HTMLDivElement>(null)
   const [dragOverDate, setDragOverDate] = useState<string | null>(null)
   const [dragOverAllDay, setDragOverAllDay] = useState<string | null>(null)
   const [dragOverSlot, setDragOverSlot] = useState<string | null>(null)
@@ -140,33 +137,6 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
   // Metas do mês (BuJo Monthly Log)
   const [goalDraft, setGoalDraft] = useState('')
   const monthKey = `month:${viewYear}-${String(viewMonth + 1).padStart(2, '0')}`
-
-  // Auto-recolhe o painel de detalhes quando a janela fica baixa e estreita (Opção 3)
-  useEffect(() => {
-    const el = calWinRef.current
-    if (!el) return
-    const check = () => {
-      const compact = el.clientHeight > 0 && el.clientHeight < 520 && el.clientWidth < 680
-      setIsShortNarrow((prev) => {
-        if (prev !== compact) setManualDetailOverride(null)
-        return compact
-      })
-    }
-    check()
-    const ro = new ResizeObserver(check)
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
-
-  const effectiveShowDetail = isShortNarrow ? (manualDetailOverride ?? false) : showDetail
-
-  function toggleDetailPanel() {
-    if (isShortNarrow) {
-      setManualDetailOverride((cur) => !(cur ?? false))
-    } else {
-      setConfig({ showDetail: !showDetail })
-    }
-  }
 
   useEffect(() => {
     const t = window.setInterval(() => {
@@ -299,11 +269,7 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
 
   function focusQuickAdd(iso: string, presetTime?: string) {
     pickDay(iso)
-    if (isShortNarrow) {
-      setManualDetailOverride(true)
-    } else if (!showDetail) {
-      setConfig({ showDetail: true })
-    }
+    if (!showDetail) setConfig({ showDetail: true })
     setDetailTab('day')
     if (presetTime) {
       setNewType('event')
@@ -505,7 +471,7 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
   const selectedInfo = data?.byDate.get(selected)
 
   return (
-    <div ref={calWinRef} className={`cal-win ${isShortNarrow ? 'is-compact' : ''}`}>
+    <div className="cal-win">
       {/* Cabeçalho compacto com navegação, abas Mês/Semana/Agenda, Camadas e painel lateral */}
       <div className="cal-topbar">
         <div className="cal-nav">
@@ -588,9 +554,9 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
 
           <button
             type="button"
-            className={`yt-mini-icon ${effectiveShowDetail ? 'active' : ''}`}
-            onClick={toggleDetailPanel}
-            title={effectiveShowDetail ? 'Recolher painel de detalhes' : 'Abrir painel de detalhes e Metas do mês'}
+            className={`yt-mini-icon ${showDetail ? 'active' : ''}`}
+            onClick={() => setConfig({ showDetail: !showDetail })}
+            title={showDetail ? 'Recolher painel de detalhes' : 'Abrir painel de detalhes e Metas do mês'}
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
               <rect x="3" y="3" width="18" height="18" rx="2" />
@@ -634,7 +600,7 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
       )}
 
       {/* Área principal adaptativa (grade à esquerda + painel lateral à direita quando largo) */}
-      <div className={`cal-body ${effectiveShowDetail ? 'with-detail' : ''}`}>
+      <div className={`cal-body ${showDetail ? 'with-detail' : ''}`}>
         <div className="cal-main">
           {/* VISÃO MÊS */}
           {view === 'month' && (
@@ -903,7 +869,7 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
         </div>
 
         {/* Painel lateral retrátil: Detalhes do Dia + Metas do Mês (BuJo Monthly Log) */}
-        {effectiveShowDetail && (
+        {showDetail && (
           <aside className="cal-detail">
             <div className="row between" style={{ gap: 6 }}>
               <div className="focus-tabs" role="tablist">

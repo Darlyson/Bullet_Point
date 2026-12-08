@@ -117,6 +117,8 @@ export interface Note {
   content: string
   topicId?: string
   pinned?: boolean
+  /** Cor de fundo ("papel") opcional da nota */
+  color?: string
   createdAt: number
   updatedAt: number
 }
