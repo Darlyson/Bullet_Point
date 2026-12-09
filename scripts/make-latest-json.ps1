@@ -1,4 +1,4 @@
-param(
+﻿param(
   [string]$Notes = ""
 )
 
@@ -14,8 +14,9 @@ if (!(Test-Path $exePath)) { throw "Instalador não encontrado: $exePath" }
 if (!(Test-Path $sigPath)) { throw "Assinatura não encontrada: $sigPath (rode o build com TAURI_SIGNING_PRIVATE_KEY definido)" }
 
 $signature = (Get-Content -Raw -Path $sigPath).Trim()
-$encodedName = [System.Uri]::EscapeDataString($exeName)
-$url = "https://github.com/Darlyson/Bullet_Point/releases/download/v$version/$encodedName"
+# O GitHub Releases substitui espaços por pontos no nome do arquivo anexado
+$githubAssetName = $exeName -replace ' ', '.'
+$url = "https://github.com/Darlyson/Bullet_Point/releases/download/v$version/$githubAssetName"
 
 $latest = [ordered]@{
   version   = $version
