@@ -32,6 +32,6 @@ $latest = [ordered]@{
 $outPath = Join-Path $nsisDir "latest.json"
 $latest | ConvertTo-Json -Depth 5 | Set-Content -Path $outPath -Encoding UTF8
 Write-Host "Gerado: $outPath"
-Write-Host "Suba na GitHub Release v$version:"
+Write-Host "Suba na GitHub Release v${version}:"
 Write-Host "  1) $exePath"
 Write-Host "  2) $outPath"
