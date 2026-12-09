@@ -31,7 +31,9 @@ $latest = [ordered]@{
 }
 
 $outPath = Join-Path $nsisDir "latest.json"
-$latest | ConvertTo-Json -Depth 5 | Set-Content -Path $outPath -Encoding UTF8
+$json = $latest | ConvertTo-Json -Depth 5
+# UTF-8 sem BOM (PowerShell 5.1 adiciona BOM no Set-Content -Encoding UTF8, quebrando o serde_json do Tauri)
+[System.IO.File]::WriteAllText($outPath, $json, (New-Object System.Text.UTF8Encoding($false)))
 Write-Host "Gerado: $outPath"
 Write-Host "Suba na GitHub Release v${version}:"
 Write-Host "  1) $exePath"
