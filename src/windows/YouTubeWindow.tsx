@@ -52,6 +52,8 @@ export default function YouTubeWindow({ win, setConfig }: WindowProps) {
   const memoryScrollRef = useSoftScroll<HTMLDivElement>(14)
 
   const audioOnly = Boolean(win.config?.audioOnly)
+  const sidePanel = Boolean(win.config?.sidePanel) && !audioOnly
+  const [sideTab, setSideTab] = useState<'queue' | 'memory'>('queue')
   const dbTracks = useLiveQuery(() => db.youtubeTracks.toArray(), [])
   const library: SavedTrack[] = dbTracks ? sortTracks(dbTracks) : loadYouTubeLibrary()
   const [showAdd, setShowAdd] = useState(() => !state.youtubeUrl && loadYouTubeLibrary().length === 0)
@@ -190,6 +192,334 @@ export default function YouTubeWindow({ win, setConfig }: WindowProps) {
   const currentCat = categoryInfo(currentTrack?.category)
   const currentTopic = currentTrack?.topicId ? byId.get(currentTrack.topicId) : undefined
 
+  const activeSideTab: 'queue' | 'memory' = currentListId ? sideTab : 'memory'
+
+  const renderQueueList = () =>
+    queueLoading ? (
+      <p className="muted small" style={{ margin: '6px 0' }}>
+        Carregando faixas da playlist…
+      </p>
+    ) : queue.length === 0 ? (
+      <p className="muted small" style={{ margin: '6px 0' }}>
+        Não foi possível listar esta playlist (ela pode ser privada ou mix dinâmico).
+      </p>
+    ) : (
+      <ul className="plain yt-queue-list">
+        {queue.map((item, idx) => {
+          const isCurrent = idx === queueIndex
+          const isNext = nextQueueItem?.id === item.id
+          return (
+            <li key={item.id} className={isCurrent ? 'active' : ''}>
+              <button
+                type="button"
+                className="yt-queue-btn"
+                onClick={() => playFromQueue(item)}
+                title={`${item.title}${item.channel ? ` — ${item.channel}` : ''}`}
+              >
+                <span className={`yt-q-idx ${isCurrent ? 'playing' : ''}`}>
+                  {isCurrent ? <IconVolumeHigh size={13} /> : String(idx + 1).padStart(2, '0')}
+                </span>
+                <img
+                  src={`https://i.ytimg.com/vi/${item.id}/default.jpg`}
+                  alt=""
+                  className="yt-q-thumb"
+                  loading="lazy"
+                />
+                <span className="yt-q-meta">
+                  <span className="yt-title">{item.title}</span>
+                  {item.channel && <small className="muted yt-title">{item.channel}</small>}
+                </span>
+                {isNext && <span className="yt-next-badge">A seguir</span>}
+                {item.duration && <small className="muted yt-q-dur">{item.duration}</small>}
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+    )
+
+  const renderAddForm = () => (
+    <form className="yt-add-panel" onSubmit={handleAddSubmit}>
+      <div className="row tight">
+        <input
+          autoFocus
+          placeholder="Cole o link do vídeo ou playlist…"
+          value={draftUrl}
+          onChange={(e) => setDraftUrl(e.target.value)}
+        />
+        <button type="submit" className="primary" disabled={!draftUrl.trim()}>
+          Tocar
+        </button>
+      </div>
+      <div className="row tight" style={{ flexWrap: 'wrap' }}>
+        <input
+          placeholder="Nome (opcional)"
+          value={draftTitle}
+          onChange={(e) => setDraftTitle(e.target.value)}
+          style={{ flex: 1, minWidth: 95 }}
+        />
+        <select
+          value={draftCat}
+          onChange={(e) => setDraftCat(e.target.value as TrackCategory)}
+          title="Categoria / humor"
+        >
+          {TRACK_CATEGORIES.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.icon} {c.label}
+            </option>
+          ))}
+        </select>
+        <TopicSelect value={addTopicId} onChange={setDraftTopic} />
+      </div>
+    </form>
+  )
+
+  const renderMemoryContent = () => (
+    <>
+      <div className="row between" style={{ flexWrap: 'wrap', gap: 5 }}>
+        <div className="row tight" style={{ flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className={`chip yt-cat-pill ${catFilter === 'all' ? 'active' : ''}`}
+            onClick={() => setCatFilter('all')}
+          >
+            Todas ({library.length})
+          </button>
+          {TRACK_CATEGORIES.map((c) => {
+            const count = library.filter((t) => (t.category ?? 'other') === c.id).length
+            return (
+              <button
+                key={c.id}
+                type="button"
+                className={`chip yt-cat-pill ${catFilter === c.id ? 'active' : ''}`}
+                onClick={() => setCatFilter(c.id)}
+              >
+                {c.icon} {c.label}
+                {count > 0 ? ` (${count})` : ''}
+              </button>
+            )
+          })}
+        </div>
+        {filter && (
+          <button
+            type="button"
+            className={`chip yt-cat-pill ${!ignoreTopicFilter ? 'active' : ''}`}
+            onClick={() => setIgnoreTopicFilter((v) => !v)}
+            title="Alternar entre só o tópico filtrado ou todas as músicas"
+          >
+            {ignoreTopicFilter ? 'Todas' : 'Do tópico'}
+          </button>
+        )}
+      </div>
+
+      {filteredTracks.length === 0 ? (
+        <p className="muted small" style={{ margin: '6px 0' }}>
+          Nenhuma música nesta categoria. Clique em <strong>＋</strong> para adicionar uma.
+        </p>
+      ) : (
+        <ul className="plain yt-memory-list">
+          {filteredTracks.map((t) => {
+            const c = categoryInfo(t.category)
+            const topic = t.topicId ? byId.get(t.topicId) : undefined
+            return (
+              <li key={t.url} className={t.url === state.youtubeUrl ? 'active' : ''}>
+                {editingUrl === t.url ? (
+                  <TrackInlineEdit
+                    track={t}
+                    onSave={(patch) => {
+                      void updateTrackMeta(t.url, patch)
+                      setEditingUrl(null)
+                    }}
+                    onCancel={() => setEditingUrl(null)}
+                  />
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="yt-play-btn"
+                      onClick={() => void playTrack(t.url, { title: t.title })}
+                      title="Clique para tocar"
+                    >
+                      <span className="yt-icon">{t.url === state.youtubeUrl ? '🔊' : c.icon}</span>
+                      <span className="yt-title">{t.title}</span>
+                    </button>
+                    <TopicTag topic={topic} />
+                    <span className="row tight">
+                      <button
+                        type="button"
+                        className={`icon-btn ghost ${t.isDefault ? 'on' : ''}`}
+                        title={t.isDefault ? 'Música padrão (abre ao iniciar)' : 'Definir como música padrão'}
+                        onClick={() => void setDefaultTrack(t.url)}
+                      >
+                        {t.isDefault ? '★' : '☆'}
+                      </button>
+                      <button
+                        type="button"
+                        className={`icon-btn ghost ${t.favorite ? 'on' : ''}`}
+                        title={t.favorite ? 'Remover dos favoritos' : 'Fixar nos favoritos'}
+                        onClick={() => void toggleFavoriteTrack(t.url)}
+                      >
+                        📌
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn ghost"
+                        title="Editar nome, categoria e tópico"
+                        onClick={() => setEditingUrl(t.url)}
+                      >
+                        ✎
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn ghost"
+                        title="Remover da memória"
+                        onClick={() => {
+                          void removeTrack(t.url)
+                          if (state.youtubeUrl === t.url) update({ youtubeUrl: '' })
+                        }}
+                      >
+                        ✕
+                      </button>
+                    </span>
+                  </>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </>
+  )
+
+  const sidePanelIcon = (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="3" width="18" height="18" rx="2" />
+      <line x1="15" y1="3" x2="15" y2="21" />
+    </svg>
+  )
+
+  // MODO LATERAL (estilo Playlist do YouTube): vídeo 100% da altura à esquerda + fila/memória à direita
+  if (sidePanel) {
+    return (
+      <div className="yt side-layout">
+        <div className="yt-side-video">
+          {embed ? (
+            <YouTubePlayer
+              url={state.youtubeUrl}
+              audioOnly={false}
+              autoplay={userInitiated}
+              trackTitle={currentQueueItem?.title || currentTrack?.title}
+              categoryIcon={currentCat.icon}
+              categoryLabel={currentCat.label}
+              topic={currentTopic}
+              thumb={thumb}
+              onExitAudioOnly={() => setConfig({ audioOnly: false })}
+              onPrev={() => stepTrack(-1)}
+              onNext={() => stepTrack(1)}
+              onVideoChange={(vid) => setLiveVideoId(vid)}
+              handleRef={playerHandleRef}
+            />
+          ) : (
+            <div className="yt-empty muted" style={{ width: '100%' }}>
+              <div className="stack" style={{ alignItems: 'center', gap: 8 }}>
+                <span>{state.youtubeUrl ? 'Link do YouTube inválido.' : 'Nenhuma música selecionada.'}</span>
+                <button type="button" className="primary" onClick={() => setShowAdd(true)}>
+                  ＋ Adicionar música ou playlist
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <aside className="yt-side-panel">
+          <div className="yt-side-head">
+            <div className="yt-now-info">
+              <span className="yt-now-badge" title={currentCat.label}>
+                {currentTrack ? currentCat.icon : '▶'}
+              </span>
+              <span
+                className="yt-now-title"
+                title={currentQueueItem?.title || currentTrack?.title || state.youtubeUrl || 'YouTube'}
+              >
+                {currentQueueItem?.title || currentTrack?.title || 'YouTube'}
+              </span>
+            </div>
+            <div className="row tight" style={{ flexShrink: 0 }}>
+              <button
+                type="button"
+                className={`yt-mini-icon ${showAdd ? 'active' : ''}`}
+                onClick={() => setShowAdd((s) => !s)}
+                title="Adicionar vídeo ou playlist"
+              >
+                <IconPlus size={14} />
+              </button>
+              <button
+                type="button"
+                className="yt-mini-icon"
+                onClick={() => setConfig({ audioOnly: true })}
+                title="Modo compacto / só áudio"
+              >
+                <IconHeadphones size={14} />
+              </button>
+              <button
+                type="button"
+                className="yt-mini-icon active"
+                onClick={() => setConfig({ sidePanel: false })}
+                title="Voltar menu para o topo"
+              >
+                {sidePanelIcon}
+              </button>
+            </div>
+          </div>
+
+          {topicTrackSuggestion && activeFilterTopic && (
+            <div className="yt-topic-suggest">
+              <span className="dot" style={{ background: activeFilterTopic.color }} />
+              <span className="yt-suggest-text">{topicTrackSuggestion.title}</span>
+              <button
+                type="button"
+                className="chip active"
+                style={{ padding: '2px 7px', fontSize: 11 }}
+                onClick={() => void playTrack(topicTrackSuggestion.url, { title: topicTrackSuggestion.title })}
+              >
+                ▶
+              </button>
+            </div>
+          )}
+
+          {showAdd && renderAddForm()}
+
+          <div className="focus-tabs" role="tablist" style={{ alignSelf: 'flex-start' }}>
+            {currentListId && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeSideTab === 'queue'}
+                className={`focus-tab ${activeSideTab === 'queue' ? 'active' : ''}`}
+                onClick={() => setSideTab('queue')}
+              >
+                Fila ({queueLoading ? '…' : queue.length})
+              </button>
+            )}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeSideTab === 'memory'}
+              className={`focus-tab ${activeSideTab === 'memory' ? 'active' : ''}`}
+              onClick={() => setSideTab('memory')}
+            >
+              Memória ({library.length})
+            </button>
+          </div>
+
+          <div className="yt-side-scroll">
+            {activeSideTab === 'queue' && currentListId ? renderQueueList() : renderMemoryContent()}
+          </div>
+        </aside>
+      </div>
+    )
+  }
+
   return (
     <div className={`yt ${audioOnly ? 'audio-mode' : ''}`}>
       {/* Barra superior limpa (estilo Lofi.co) */}
@@ -247,6 +577,16 @@ export default function YouTubeWindow({ win, setConfig }: WindowProps) {
           >
             {audioOnly ? <IconVideo size={14} /> : <IconHeadphones size={14} />}
           </button>
+          {!audioOnly && (
+            <button
+              type="button"
+              className="chip yt-bar-btn"
+              onClick={() => setConfig({ sidePanel: true })}
+              title="Colocar fila/memória na lateral do vídeo (estilo YouTube)"
+            >
+              {sidePanelIcon}
+            </button>
+          )}
           <button
             type="button"
             className={`chip yt-bar-btn ${showMemory ? 'active' : ''}`}

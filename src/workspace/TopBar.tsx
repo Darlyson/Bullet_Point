@@ -1,6 +1,16 @@
 import { useRef, useState } from 'react'
 import { db, type WindowKind, type Workspace } from '../db/db'
-import { addWindow, createWorkspace, organizeWorkspace, resetWorkspaceToDefault } from '../lib/workspaces'
+import {
+  addWindow,
+  applyWorkspacePreset,
+  createWorkspace,
+  createWorkspaceFromPreset,
+  GRID_COLS,
+  GRID_ROWS,
+  organizeWorkspace,
+  resetWorkspaceToDefault,
+  WORKSPACE_PRESETS,
+} from '../lib/workspaces'
 import { WINDOW_TYPES } from '../windows/registry'
 import { useFocus } from '../focus/FocusContext'
 import { formatDuration } from '../lib/date'
@@ -20,7 +30,7 @@ interface Props {
 }
 
 export default function TopBar({ workspaces, active, onSelect }: Props) {
-  const [menu, setMenu] = useState<'add' | 'data' | null>(null)
+  const [menu, setMenu] = useState<'add' | 'presets' | 'data' | null>(null)
   const [googleOpen, setGoogleOpen] = useState(false)
   const google = useGoogleStatus()
   const cloud = useCloudStatus()
@@ -157,6 +167,72 @@ export default function TopBar({ workspaces, active, onSelect }: Props) {
                   </button>
                 )
               })}
+            </div>
+          )}
+        </div>
+
+        <div className="menu-wrap">
+          <button
+            className={menu === 'presets' ? 'chip active' : 'chip'}
+            onClick={() => setMenu(menu === 'presets' ? null : 'presets')}
+            title="Modelos prontos de layout (estilo Unity / Photoshop)"
+          >
+            ⊞ Modelos
+          </button>
+          {menu === 'presets' && (
+            <div className="menu preset-menu">
+              <div className="preset-menu-head">
+                <strong className="small">Modelos de tela</strong>
+                <span className="small muted">Clique para aplicar ou + para nova aba</span>
+              </div>
+              {WORKSPACE_PRESETS.map((preset) => (
+                <div key={preset.id} className="preset-row">
+                  <button
+                    type="button"
+                    className="preset-apply"
+                    onClick={() => {
+                      void applyWorkspacePreset(active, preset)
+                      setMenu(null)
+                    }}
+                    title={`Aplicar "${preset.name}" na aba atual`}
+                  >
+                    <svg
+                      className="preset-wireframe"
+                      viewBox={`0 0 ${GRID_COLS} ${GRID_ROWS}`}
+                      aria-hidden="true"
+                    >
+                      {preset.slots.map((s, idx) => (
+                        <rect
+                          key={idx}
+                          x={s.x + 0.5}
+                          y={s.y + 0.5}
+                          width={Math.max(1, s.w - 1)}
+                          height={Math.max(1, s.h - 1)}
+                          rx={1.1}
+                        />
+                      ))}
+                    </svg>
+                    <span className="preset-meta">
+                      <strong>
+                        {preset.icon} {preset.name}
+                      </strong>
+                      <small>{preset.description}</small>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="preset-newtab"
+                    title={`Abrir "${preset.name}" em uma nova aba`}
+                    onClick={async () => {
+                      const id = await createWorkspaceFromPreset(preset)
+                      onSelect(id)
+                      setMenu(null)
+                    }}
+                  >
+                    +
+                  </button>
+                </div>
+              ))}
             </div>
           )}
         </div>

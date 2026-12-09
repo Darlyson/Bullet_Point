@@ -156,6 +156,115 @@ export async function ensureDefaultWorkspaces() {
   )
 }
 
+export interface WorkspacePresetSlot {
+  kind: WindowKind
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+export interface WorkspacePreset {
+  id: string
+  name: string
+  icon: string
+  description: string
+  slots: WorkspacePresetSlot[]
+}
+
+/** Modelos de apresentação de tela (estilo Unity / Photoshop), encaixados exatamente na grade 24×28. */
+export const WORKSPACE_PRESETS: WorkspacePreset[] = [
+  {
+    id: 'station-4col',
+    name: 'Estação 4 Colunas',
+    icon: '🖥',
+    description: 'Hoje na esquerda, Foco + Diário, Notas + Hábitos no centro e YouTube + Calendário na direita',
+    slots: [
+      { kind: 'today', x: 0, y: 0, w: 4, h: 28 },
+      { kind: 'focus', x: 4, y: 0, w: 5, h: 17 },
+      { kind: 'journal', x: 4, y: 17, w: 5, h: 11 },
+      { kind: 'notes', x: 9, y: 0, w: 7, h: 10 },
+      { kind: 'habits', x: 9, y: 10, w: 7, h: 18 },
+      { kind: 'youtube', x: 16, y: 0, w: 8, h: 15 },
+      { kind: 'calendar', x: 16, y: 15, w: 8, h: 13 },
+    ],
+  },
+  {
+    id: 'deep-focus',
+    name: 'Foco Profundo',
+    icon: '🎯',
+    description: 'Foco + YouTube na esquerda, Notas em tela cheia no centro e Hoje/Diário à direita',
+    slots: [
+      { kind: 'focus', x: 0, y: 0, w: 7, h: 15 },
+      { kind: 'youtube', x: 0, y: 15, w: 7, h: 13 },
+      { kind: 'notes', x: 7, y: 0, w: 10, h: 28 },
+      { kind: 'today', x: 17, y: 0, w: 7, h: 14 },
+      { kind: 'journal', x: 17, y: 14, w: 7, h: 14 },
+    ],
+  },
+  {
+    id: 'planning',
+    name: 'Planejamento',
+    icon: '📅',
+    description: 'Calendário + Hábitos na esquerda e Diário + Hoje na direita',
+    slots: [
+      { kind: 'calendar', x: 0, y: 0, w: 14, h: 16 },
+      { kind: 'habits', x: 0, y: 16, w: 14, h: 12 },
+      { kind: 'journal', x: 14, y: 0, w: 10, h: 16 },
+      { kind: 'today', x: 14, y: 16, w: 10, h: 12 },
+    ],
+  },
+  {
+    id: 'command',
+    name: 'Comando Completo',
+    icon: '⚡',
+    description: 'Visão 360° com Foco, YouTube, Hoje, Hábitos, Tópicos, Diário e Notas',
+    slots: [
+      { kind: 'focus', x: 0, y: 0, w: 7, h: 13 },
+      { kind: 'youtube', x: 7, y: 0, w: 11, h: 13 },
+      { kind: 'today', x: 18, y: 0, w: 6, h: 13 },
+      { kind: 'habits', x: 0, y: 13, w: 10, h: 9 },
+      { kind: 'topics', x: 0, y: 22, w: 10, h: 6 },
+      { kind: 'journal', x: 10, y: 13, w: 7, h: 15 },
+      { kind: 'notes', x: 17, y: 13, w: 7, h: 15 },
+    ],
+  },
+  {
+    id: 'review',
+    name: 'Revisão & Análise',
+    icon: '📊',
+    description: 'Gráficos em altura total à esquerda, Calendário + Hábitos à direita',
+    slots: [
+      { kind: 'stats', x: 0, y: 0, w: 13, h: 28 },
+      { kind: 'calendar', x: 13, y: 0, w: 11, h: 15 },
+      { kind: 'habits', x: 13, y: 15, w: 11, h: 13 },
+    ],
+  },
+]
+
+function partsFromPreset(preset: WorkspacePreset) {
+  return preset.slots.map((s) => win(s.kind, s.x, s.y, s.w, s.h))
+}
+
+/** Aplica um modelo de tela ao espaço de trabalho atual (mantendo o nome e dados). */
+export async function applyWorkspacePreset(ws: Workspace, preset: WorkspacePreset) {
+  const parts = partsFromPreset(preset)
+  await db.workspaces.update(ws.id, {
+    windows: parts.map((p) => p.window),
+    layout: parts.map((p) => p.item),
+    locked: false,
+  })
+}
+
+/** Cria uma nova aba de espaço de trabalho já montada a partir de um modelo. */
+export async function createWorkspaceFromPreset(preset: WorkspacePreset) {
+  const all = await db.workspaces.toArray()
+  const order = all.reduce((m, w) => Math.max(m, w.order), -1) + 1
+  const ws = build(preset.name, order, partsFromPreset(preset))
+  await db.workspaces.add(ws)
+  return ws.id
+}
+
 /** Restaura o layout padrão do espaço de trabalho atual (só quando o usuário pedir no botão). */
 export async function resetWorkspaceToDefault(ws: Workspace) {
   const parts = ws.name === 'Análise' ? defaultAnaliseParts() : defaultPrincipalParts()

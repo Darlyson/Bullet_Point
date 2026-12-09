@@ -138,7 +138,7 @@ export default function WorkspaceCanvas({ ws }: { ws: Workspace }) {
   const snapYouTubeSize = useCallback(
     (item: LayoutItem, oldItem: LayoutItem | null): { w: number; h: number } | null => {
       const win = winById.get(item.i)
-      if (!win || win.kind !== 'youtube' || win.config?.audioOnly) return null
+      if (!win || win.kind !== 'youtube' || win.config?.audioOnly || win.config?.sidePanel) return null
 
       const chromeH = measureYouTubeChromeH(item.i)
       const minW = item.minW ?? WINDOW_TYPES.youtube.size.minW
