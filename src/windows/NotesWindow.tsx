@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db/db'
-import { toISODate, uid } from '../lib/date'
+import { onOpenNoteByTitle, toISODate, uid } from '../lib/date'
 import { CHECK_RE, renderMarkdown, renderSnippet } from '../lib/markdown'
 import { TopicSelect, useTopics } from '../components/topics'
 import { inTopic, useTopicFilter } from '../topics/context'
@@ -294,6 +294,19 @@ export default function NotesWindow({ win, setConfig }: WindowProps) {
           n.content.toLowerCase().includes(`[[${current.title.trim().toLowerCase()}]]`),
       )
     : []
+
+  const openOrCreateWikiLinkRef = useRef<(title: string) => Promise<void>>(async () => {})
+
+  useEffect(() => {
+    openOrCreateWikiLinkRef.current = openOrCreateWikiLink
+  })
+
+  // Quando o usuário clica em [[Nome da Nota]] no Diário, abre (ou cria) a nota aqui
+  useEffect(() => {
+    return onOpenNoteByTitle((targetTitle) => {
+      void openOrCreateWikiLinkRef.current(targetTitle)
+    })
+  }, [])
 
   const wordCount = content.trim() ? content.trim().split(/\s+/).length : 0
   const doneChecks = checklistItems.filter((c) => c.checked).length

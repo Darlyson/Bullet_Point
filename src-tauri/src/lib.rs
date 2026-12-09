@@ -24,6 +24,8 @@ pub fn run() {
   {
     builder = builder
       .plugin(tauri_plugin_opener::init())
+      .plugin(tauri_plugin_process::init())
+      .plugin(tauri_plugin_updater::Builder::new().build())
       .manage(google::GoogleState::default())
       .invoke_handler(tauri::generate_handler![
         desktop::set_focus_status,

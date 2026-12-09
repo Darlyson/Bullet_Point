@@ -17,6 +17,8 @@ import { formatDuration } from '../lib/date'
 import { exportData, importData } from '../lib/backup'
 import WindowControls from './WindowControls'
 import ShortcutList from '../desktop/ShortcutList'
+import { checkForUpdates, installPendingUpdate, useUpdater } from '../desktop/updater'
+import { isDesktop } from '../lib/desktop'
 import GoogleDialog, { GoogleLogo } from '../google/GoogleDialog'
 import { since, useGoogleStatus } from '../google/store'
 import { useCloudStatus } from '../cloud/store'
@@ -34,6 +36,8 @@ export default function TopBar({ workspaces, active, onSelect }: Props) {
   const [googleOpen, setGoogleOpen] = useState(false)
   const google = useGoogleStatus()
   const cloud = useCloudStatus()
+  const updater = useUpdater()
+  const desktop = isDesktop()
   const fileRef = useRef<HTMLInputElement>(null)
   const { state, elapsed, remaining } = useFocus()
   const filter = useTopicFilter()
@@ -260,6 +264,23 @@ export default function TopBar({ workspaces, active, onSelect }: Props) {
           {active.locked ? '🔒 Travado' : '🔓 Editar'}
         </button>
 
+        {desktop && (updater.status === 'available' || updater.status === 'downloading' || updater.status === 'installing') && (
+          <button
+            className="chip active"
+            disabled={updater.status !== 'available'}
+            onClick={() => void installPendingUpdate()}
+            title={updater.notes ? `Novidades:\n${updater.notes}` : `Baixar e instalar v${updater.version}`}
+          >
+            {updater.status === 'available'
+              ? `⬇ Atualizar v${updater.version}`
+              : updater.status === 'installing'
+                ? 'Reiniciando…'
+                : updater.progress !== undefined
+                  ? `Baixando ${updater.progress}%…`
+                  : 'Baixando…'}
+          </button>
+        )}
+
         <button
           className={`chip google-chip ${syncConnected ? 'connected' : ''}`}
           onClick={() => setGoogleOpen(true)}
@@ -324,6 +345,43 @@ export default function TopBar({ workspaces, active, onSelect }: Props) {
                   <small>Volta as janelas da aba "{active.name}" ao padrão</small>
                 </span>
               </button>
+              {desktop && (
+                <button
+                  disabled={updater.status === 'checking' || updater.status === 'downloading' || updater.status === 'installing'}
+                  onClick={() => {
+                    if (updater.status === 'available') {
+                      setMenu(null)
+                      void installPendingUpdate()
+                    } else {
+                      void checkForUpdates()
+                    }
+                  }}
+                >
+                  <span className="win-icon">⬇</span>
+                  <span>
+                    <strong>
+                      {updater.status === 'available'
+                        ? `Instalar atualização v${updater.version}`
+                        : 'Verificar atualizações'}
+                    </strong>
+                    <small>
+                      {updater.status === 'checking'
+                        ? 'Verificando no GitHub…'
+                        : updater.status === 'downloading'
+                          ? `Baixando${updater.progress !== undefined ? ` (${updater.progress}%)` : '…'}`
+                          : updater.status === 'installing'
+                            ? 'Aplicando e reiniciando…'
+                            : updater.status === 'available'
+                              ? 'Clique para baixar e reiniciar automaticamente'
+                              : updater.status === 'uptodate'
+                                ? 'Você já está na versão mais recente'
+                                : updater.status === 'error'
+                                  ? `Falha ao verificar: ${updater.error?.slice(0, 60)}`
+                                  : 'Busca novas versões automaticamente'}
+                    </small>
+                  </span>
+                </button>
+              )}
               <ShortcutList />
             </div>
           )}

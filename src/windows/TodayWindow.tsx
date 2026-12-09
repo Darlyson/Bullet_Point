@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, type Bullet } from '../db/db'
-import { addDays, dateLong, formatMinutes, timeLabel, toISODate, uid } from '../lib/date'
+import { addDays, dateLong, formatMinutes, openNoteByTitle, timeLabel, uid, useToday } from '../lib/date'
 import { formatQty, isHabitDayDone, migrateBullet, roundQty, toggleHabit } from '../lib/actions'
 import { useFocus } from '../focus/FocusContext'
 import { TopicTag, useTopics } from '../components/topics'
@@ -30,8 +30,38 @@ function formatCountdown(diffMin: number): string {
   return m > 0 ? `em ${h}h ${m}m` : `em ${h}h`
 }
 
+function renderWikiText(text: string): ReactNode {
+  if (!text.includes('[[')) return text
+  const parts: ReactNode[] = []
+  const re = /\[\[([^\]]+)\]\]/g
+  let last = 0
+  let key = 0
+  let m: RegExpExecArray | null
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) parts.push(text.slice(last, m.index))
+    const noteTitle = m[1].trim()
+    parts.push(
+      <button
+        key={key++}
+        type="button"
+        className="md-wikilink"
+        onClick={(e) => {
+          e.stopPropagation()
+          openNoteByTitle(noteTitle)
+        }}
+        title={`Abrir nota "${noteTitle}" na janela Notas`}
+      >
+        {noteTitle}
+      </button>,
+    )
+    last = m.index + m[0].length
+  }
+  if (last < text.length) parts.push(text.slice(last))
+  return parts
+}
+
 export default function TodayWindow() {
-  const today = toISODate()
+  const today = useToday()
   const focus = useFocus()
   const { elapsed, state } = focus
   const filter = useTopicFilter().topicId
@@ -163,13 +193,18 @@ export default function TodayWindow() {
   }
 
   function sendToFocus(t: Bullet) {
+    const wasIdle = focus.state.status === 'idle'
     focus.update({
       taskId: t.id,
       label: t.text,
       topicId: t.topicId ?? focus.state.topicId,
       mode: focus.state.mode === 'break' ? 'pomodoro' : focus.state.mode,
     })
-    setFocusToast(`"${t.text.slice(0, 28)}" no Foco`)
+    if (wasIdle) {
+      if ('Notification' in window && Notification.permission === 'default') void Notification.requestPermission()
+      focus.start()
+    }
+    setFocusToast(wasIdle ? `Foco iniciado: "${t.text.slice(0, 26)}"` : `"${t.text.slice(0, 28)}" no Foco`)
     window.setTimeout(() => setFocusToast(null), 2000)
   }
 
@@ -239,7 +274,7 @@ export default function TodayWindow() {
             {spotlight.liveNow ? '● Agora' : formatCountdown(spotlight.diffMin)}
           </span>
           <strong className="yt-title" style={{ flex: 1 }}>
-            {spotlight.event.text}
+            {renderWikiText(spotlight.event.text)}
           </strong>
           <span className="time">{timeLabel(spotlight.event)}</span>
         </div>
@@ -272,7 +307,7 @@ export default function TodayWindow() {
                 />
                 {t.signifier === 'priority' && <span className="bullet-sig priority">★</span>}
                 <span className="yt-title" style={{ flex: 1 }}>
-                  {t.text}
+                  {renderWikiText(t.text)}
                 </span>
                 <TopicTag topic={t.topicId ? byId.get(t.topicId) : undefined} />
                 <span className="today-row-actions">
@@ -352,7 +387,7 @@ export default function TodayWindow() {
               <li key={e.id} className="row tight">
                 <span className="time">{timeLabel(e) || 'dia todo'}</span>
                 <span className="yt-title" style={{ flex: 1 }}>
-                  {e.text}
+                  {renderWikiText(e.text)}
                 </span>
                 {e.gcalId && (
                   <span className="gcal" title="Sincronizado com o Google Agenda">

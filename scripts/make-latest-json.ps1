@@ -1,0 +1,37 @@
+﻿param(
+  [string]$Notes = ""
+)
+
+$ErrorActionPreference = "Stop"
+$conf = Get-Content -Raw -Path "$PSScriptRoot\..\src-tauri\tauri.conf.json" | ConvertFrom-Json
+$version = $conf.version
+$nsisDir = Join-Path $PSScriptRoot "..\src-tauri\target\release\bundle\nsis"
+$exeName = "Bullet Point_${version}_x64-setup.exe"
+$exePath = Join-Path $nsisDir $exeName
+$sigPath = "$exePath.sig"
+
+if (!(Test-Path $exePath)) { throw "Instalador não encontrado: $exePath" }
+if (!(Test-Path $sigPath)) { throw "Assinatura não encontrada: $sigPath (rode o build com TAURI_SIGNING_PRIVATE_KEY definido)" }
+
+$signature = (Get-Content -Raw -Path $sigPath).Trim()
+$encodedName = [System.Uri]::EscapeDataString($exeName)
+$url = "https://github.com/Darlyson/Bullet_Point/releases/download/v$version/$encodedName"
+
+$latest = [ordered]@{
+  version   = $version
+  notes     = if ($Notes) { $Notes } else { "Bullet Point v$version" }
+  pub_date  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+  platforms = [ordered]@{
+    "windows-x86_64" = [ordered]@{
+      signature = $signature
+      url       = $url
+    }
+  }
+}
+
+$outPath = Join-Path $nsisDir "latest.json"
+$latest | ConvertTo-Json -Depth 5 | Set-Content -Path $outPath -Encoding UTF8
+Write-Host "Gerado: $outPath"
+Write-Host "Suba na GitHub Release v$version:"
+Write-Host "  1) $exePath"
+Write-Host "  2) $outPath"

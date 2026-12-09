@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, type Habit, type HabitLog, type HabitPeriod } from '../db/db'
-import { addDays, lastNDays, parseISODate, toISODate, uid, weekdayShort } from '../lib/date'
+import { addDays, lastNDays, parseISODate, toISODate, uid, useToday, weekdayShort } from '../lib/date'
 import { formatQty, habitCompletionTarget, isHabitDayDone, maxStreak, parseQty, roundQty, streak, toggleHabit } from '../lib/actions'
 import { useSoftScroll } from '../lib/useSoftScroll'
 import { useFocus } from '../focus/FocusContext'
@@ -225,7 +225,7 @@ export default function HabitsWindow({ win, setConfig }: WindowProps) {
   const focus = useFocus()
   const mainScrollRef = useSoftScroll<HTMLDivElement>(18)
   const detailScrollRef = useSoftScroll<HTMLElement>(18)
-  const today = toISODate()
+  const today = useToday()
   const [weekOffset, setWeekOffset] = useState(0)
   const endDay = weekOffset === 0 ? today : addDays(today, weekOffset * 7)
   const days = useMemo(() => lastNDays(7, endDay), [endDay])
@@ -233,7 +233,8 @@ export default function HabitsWindow({ win, setConfig }: WindowProps) {
   // Menu "Hábito ▾" no topo esquerdo: 'active' (Ativo) vs 'archived' (Arquivado)
   const [statusView, setStatusView] = useState<'active' | 'archived'>('active')
   const [statusMenuOpen, setStatusMenuOpen] = useState(false)
-  const [detailMenuOpen, setDetailMenuOpen] = useState(false)
+  const [detailMenuPos, setDetailMenuPos] = useState<{ top: number; right: number } | null>(null)
+  const closeDetailMenu = () => setDetailMenuPos(null)
   const [showBestStreak, setShowBestStreak] = useState(false)
 
   const [selectedId, setSelectedId] = useState<string>('')
@@ -296,7 +297,7 @@ export default function HabitsWindow({ win, setConfig }: WindowProps) {
       for (const l of logs) await db.habitLogs.delete(l.id)
       await db.habits.delete(h.id)
     })
-    setDetailMenuOpen(false)
+    closeDetailMenu()
   }
 
   function startFocusForHabit(h: Habit) {
@@ -305,11 +306,11 @@ export default function HabitsWindow({ win, setConfig }: WindowProps) {
       topicId: h.topicId ?? focus.state.topicId,
     })
     focus.start()
-    setDetailMenuOpen(false)
+    closeDetailMenu()
   }
 
   async function addThoughtForToday(h: Habit) {
-    setDetailMenuOpen(false)
+    closeDetailMenu()
     const existing = await db.habitLogs.where('[habitId+date]').equals([h.id, today]).first()
     const note = prompt(`Pensamento de check-in hoje para "${h.name}":`, existing?.note ?? '')
     if (note === null) return
@@ -380,7 +381,7 @@ export default function HabitsWindow({ win, setConfig }: WindowProps) {
   ]
 
   return (
-    <div className="tt-habits-layout" onClick={() => { setStatusMenuOpen(false); setDetailMenuOpen(false) }}>
+    <div className="tt-habits-layout" onClick={() => { setStatusMenuOpen(false); closeDetailMenu() }}>
       {/* ==================== COLUNA ESQUERDA (#task-list-view) ==================== */}
       <div ref={mainScrollRef} className="tt-habits-main">
         {/* Header (header.tl-bar) */}
@@ -695,50 +696,75 @@ export default function HabitsWindow({ win, setConfig }: WindowProps) {
                 type="button"
                 className="icon-btn ghost"
                 title="Mais opções"
-                onClick={() => setDetailMenuOpen((o) => !o)}
+                onClick={(e) => {
+                  if (detailMenuPos) {
+                    closeDetailMenu()
+                  } else {
+                    const r = e.currentTarget.getBoundingClientRect()
+                    setDetailMenuPos({ top: r.bottom + 4, right: Math.max(8, window.innerWidth - r.right) })
+                  }
+                }}
               >
                 ⋯
               </button>
-              {detailMenuOpen && (
-                <div className="menu right tt-dropdown">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDetailMenuOpen(false)
-                      setModalState({ habit: selectedHabit })
-                    }}
-                  >
-                    <span className="win-icon">✎</span>
-                    <span>Editar</span>
-                  </button>
-                  <button type="button" onClick={() => startFocusForHabit(selectedHabit)}>
-                    <span className="win-icon">⏱</span>
-                    <span>Começar o foco</span>
-                  </button>
-                  <button type="button" onClick={() => void addThoughtForToday(selectedHabit)}>
-                    <span className="win-icon">💬</span>
-                    <span>Registrar pensamento de hoje</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDetailMenuOpen(false)
-                      void db.habits.update(selectedHabit.id, { archived: !selectedHabit.archived })
-                    }}
-                  >
-                    <span className="win-icon">📦</span>
-                    <span>{selectedHabit.archived ? 'Desarquivar' : 'Arquivar'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="error"
-                    onClick={() => void deleteForever(selectedHabit)}
-                  >
-                    <span className="win-icon">🗑</span>
-                    <span>Deletar</span>
-                  </button>
-                </div>
-              )}
+              {detailMenuPos &&
+                createPortal(
+                  <>
+                    <div
+                      style={{ position: 'fixed', inset: 0, zIndex: 9998 }}
+                      onClick={closeDetailMenu}
+                    />
+                    <div
+                      className="menu right tt-dropdown"
+                      style={{
+                        position: 'fixed',
+                        top: detailMenuPos.top,
+                        right: detailMenuPos.right,
+                        left: 'auto',
+                        zIndex: 9999,
+                      }}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          closeDetailMenu()
+                          setModalState({ habit: selectedHabit })
+                        }}
+                      >
+                        <span className="win-icon">✎</span>
+                        <span>Editar</span>
+                      </button>
+                      <button type="button" onClick={() => startFocusForHabit(selectedHabit)}>
+                        <span className="win-icon">⏱</span>
+                        <span>Começar o foco</span>
+                      </button>
+                      <button type="button" onClick={() => void addThoughtForToday(selectedHabit)}>
+                        <span className="win-icon">💬</span>
+                        <span>Registrar pensamento de hoje</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          closeDetailMenu()
+                          void db.habits.update(selectedHabit.id, { archived: !selectedHabit.archived })
+                        }}
+                      >
+                        <span className="win-icon">📦</span>
+                        <span>{selectedHabit.archived ? 'Desarquivar' : 'Arquivar'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="error"
+                        onClick={() => void deleteForever(selectedHabit)}
+                      >
+                        <span className="win-icon">🗑</span>
+                        <span>Deletar</span>
+                      </button>
+                    </div>
+                  </>,
+                  document.body,
+                )}
             </div>
           </header>
 

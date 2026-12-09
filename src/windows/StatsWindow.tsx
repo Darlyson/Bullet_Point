@@ -3,7 +3,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { db, type DailyMood, type FocusRating } from '../db/db'
 import { isHabitDayDone, roundQty, streak } from '../lib/actions'
-import { addDays, dateShort, formatMinutes, lastNDays, parseISODate } from '../lib/date'
+import { addDays, dateShort, formatMinutes, lastNDays, parseISODate, useToday } from '../lib/date'
 import { CHART, NEUTRAL } from '../lib/palette'
 import { inTopic, useTopicFilter } from '../topics/context'
 import type { WindowProps } from './types'
@@ -32,12 +32,13 @@ interface Insight {
 }
 
 export default function StatsWindow({ win, setConfig }: WindowProps) {
+  const today = useToday()
   const range = (win.config?.range as number) ?? 30
   const [tab, setTab] = useState<StatsTab>('general')
   const filter = useTopicFilter().topicId
 
   const data = useLiveQuery(async () => {
-    const days = lastNDays(range)
+    const days = lastNDays(range, today)
     const from = days[0]
     const prevFrom = addDays(from, -range)
     const [topics, allHabits, allLogs, allBullets, allSessions, allReflections] = await Promise.all([
@@ -274,7 +275,7 @@ export default function StatsWindow({ win, setConfig }: WindowProps) {
       taskTotal: tasks.length,
       insights,
     }
-  }, [range, filter])
+  }, [range, filter, today])
 
   if (!data) return null
   const maxTopic = data.topicRows[0]?.sec ?? 1

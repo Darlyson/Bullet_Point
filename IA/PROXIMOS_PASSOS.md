@@ -26,6 +26,17 @@ Lista viva: marque com `[x]` o que terminar e mova para `VERSOES.md`. A ordem é
 - [x] **Módulo 8 — ◆ Tópicos**: cards compactos em grade, paleta visual de cores sincronizada com hábitos e `+ Novo tópico…` em qualquer seletor (0.1.8).
 - [x] **Módulo 9 — 📊 Gráficos**: 3 abas (`Geral` · `Foco` · `Hábitos & Humor`), mapa de calor de consistência, qualidade do foco (`🎯/😐/😵`), turno mais produtivo, foco por dia da semana, cálculo real de hábitos com frações/sequência (`🔥`) e humor do Diário com correlação (0.1.10).
 
+## Fase intermediária — Layouts, Virada do Dia e Interações entre Módulos
+
+- [x] **Modelos de tela (`⊞ Modelos`) estilo Unity/Photoshop** (5 presets com mini-mapa SVG: Estação 4 Colunas, Foco Profundo, Planejamento, Comando Completo, Revisão & Análise) + **Modo Lateral (`◨`) no YouTube**.
+- [x] **Virada automática do dia (`useToday()`)**: atualizar automaticamente todas as janelas (`Hoje`, `Diário`, `Calendário`, `Hábitos`, `Foco`, `Gráficos`) quando o relógio passar da meia-noite ou o PC acordar da suspensão, sem precisar trocar de aba.
+- [x] **Diário ↔ Calendário (vai e vem de data)**: selecionar/navegar de data no Diário também destaca/move o Calendário para o mesmo dia.
+- [x] **Foco ↔ YouTube**: opção no `⚙` do Foco para dar play ao iniciar Foco, pausar na Pausa e carregar automaticamente a playlist vinculada ao tópico escolhido.
+- [x] **Foco ↔ Hábitos (minutos automáticos)**: ao concluir sessão de Foco de um tópico, somar os minutos automaticamente em hábitos ativos do mesmo tópico com unidade em `Minutos`.
+- [x] **Diário / Hoje → Foco em 1 clique**: clicar em `▶` na tarefa já carrega e inicia o cronômetro se o Foco estiver parado.
+- [x] **Diário → Notas (`[[Nome da Nota]]`)**: menção `[[Nota]]` no Diário, Hoje e Calendário vira link clicável que abre a nota direto na janela **✎ Notas** (0.1.11).
+- [x] **Foco → Calendário (blocos coloridos unificados)**: sessões de foco com tópico aparecem na cor da tag no Calendário e se unificam automaticamente com tarefas/eventos do mesmo nome no dia (0.1.11).
+
 ## Depois (mobile)
 
 - [ ] **Android** (Capacitor) + Health Connect para smart band (sono, passos, batimentos). Fica por último: ainda não há smart band.
@@ -35,4 +46,4 @@ Lista viva: marque com `[x]` o que terminar e mova para `VERSOES.md`. A ordem é
 - [x] Diminuir o tamanho do código carregado ao abrir (o build avisa que o pacote principal passa de 500 kB; os gráficos podem carregar só quando a janela de Gráficos abrir) (0.1.8).
 - [x] Abrir junto com o Windows (já escondido na bandeja), com opção de ligar/desligar (0.1.8).
 - [ ] Deixar trocar as teclas dos atalhos globais.
-- [ ] Atualização automática do app instalado, para não precisar rodar o instalador a cada versão.
+- [x] Atualização automática do app instalado, para não precisar rodar o instalador a cada versão (0.1.11).

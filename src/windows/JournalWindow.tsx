@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import {
   db,
@@ -8,7 +8,16 @@ import {
   type BulletType,
   type DailyMood,
 } from '../db/db'
-import { addDays, dateLong, onSelectJournalDate, timeLabel, toISODate, uid } from '../lib/date'
+import {
+  addDays,
+  dateLong,
+  onSelectJournalDate,
+  openNoteByTitle,
+  selectCalendarDate,
+  timeLabel,
+  uid,
+  useToday,
+} from '../lib/date'
 import { migrateBullet, undoMigrateBullet } from '../lib/actions'
 import { useFocus } from '../focus/FocusContext'
 import { TopicSelect, TopicTag, useTopics } from '../components/topics'
@@ -117,10 +126,45 @@ function shortBrDate(iso: string): string {
   return `${iso.slice(8, 10)}/${iso.slice(5, 7)}`
 }
 
+/** Renderiza texto do bullet transformando [[Nome da Nota]] em link clicável para a janela Notas. */
+function renderBulletText(text: string): ReactNode {
+  if (!text.includes('[[')) return text
+  const parts: ReactNode[] = []
+  const re = /\[\[([^\]]+)\]\]/g
+  let last = 0
+  let key = 0
+  let m: RegExpExecArray | null
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) parts.push(text.slice(last, m.index))
+    const noteTitle = m[1].trim()
+    parts.push(
+      <button
+        key={key++}
+        type="button"
+        className="md-wikilink"
+        onClick={(e) => {
+          e.stopPropagation()
+          openNoteByTitle(noteTitle)
+        }}
+        title={`Abrir nota "${noteTitle}" na janela Notas`}
+      >
+        {noteTitle}
+      </button>,
+    )
+    last = m.index + m[0].length
+  }
+  if (last < text.length) parts.push(text.slice(last))
+  return parts
+}
+
 export default function JournalWindow({ win, setConfig }: WindowProps) {
-  const today = toISODate()
+  const today = useToday()
   const date = (win.config?.date as string) ?? today
-  const setDate = (d: string) => setConfig({ date: !d || d === today ? undefined : d })
+  const setDate = (d: string) => {
+    const nextIso = d || today
+    setConfig({ date: nextIso === today ? undefined : nextIso })
+    selectCalendarDate(nextIso)
+  }
   const { byId } = useTopics()
   const focus = useFocus()
 
@@ -304,13 +348,18 @@ export default function JournalWindow({ win, setConfig }: WindowProps) {
   }
 
   function sendToFocus(b: Bullet) {
+    const wasIdle = focus.state.status === 'idle'
     focus.update({
       taskId: b.id,
       label: b.text,
       topicId: b.topicId ?? focus.state.topicId,
       mode: focus.state.mode === 'break' ? 'pomodoro' : focus.state.mode,
     })
-    setFocusToast(`"${b.text.slice(0, 32)}" enviado para Foco`)
+    if (wasIdle) {
+      if ('Notification' in window && Notification.permission === 'default') void Notification.requestPermission()
+      focus.start()
+    }
+    setFocusToast(wasIdle ? `Foco iniciado: "${b.text.slice(0, 28)}"` : `"${b.text.slice(0, 28)}" enviado para Foco`)
     window.setTimeout(() => setFocusToast(null), 2200)
   }
 
@@ -747,7 +796,7 @@ export default function JournalWindow({ win, setConfig }: WindowProps) {
                   <>
                     {b.type === 'event' && b.time && <span className="time">{timeLabel(b)}</span>}
                     <span className="text" onDoubleClick={() => setEditing(b.id)} title="Clique duplo: editar">
-                      {b.text}
+                      {renderBulletText(b.text)}
                     </span>
                     {b.status === 'migrated' && b.scheduledTo && (
                       <span className="journal-sched-tag" title={`Movida para ${shortBrDate(b.scheduledTo)}`}>

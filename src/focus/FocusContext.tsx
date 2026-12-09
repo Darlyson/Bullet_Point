@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { db, type FocusRating } from '../db/db'
-import { toISODate, uid } from '../lib/date'
+import { emitYouTubeControl, toISODate, uid } from '../lib/date'
+import { roundQty } from '../lib/actions'
 import { getDefaultYouTubeUrl } from '../lib/youtube'
 import { ambientAudio } from './ambientAudio'
 
@@ -25,6 +26,7 @@ export interface FocusState {
   autoStartBreak: boolean
   autoStartFocus: boolean
   pauseAmbientOnBreak: boolean
+  syncYouTube: boolean
   dailyGoalMin: number
   topicId: string
   taskId: string
@@ -49,6 +51,7 @@ const INITIAL: FocusState = {
   autoStartBreak: false,
   autoStartFocus: false,
   pauseAmbientOnBreak: true,
+  syncYouTube: true,
   dailyGoalMin: 120,
   topicId: '',
   taskId: '',
@@ -150,6 +153,34 @@ export function FocusProvider({ children }: { children: ReactNode }) {
     ambientAudio.setPaused(Boolean(state.pauseAmbientOnBreak && state.mode === 'break'))
   }, [state.pauseAmbientOnBreak, state.mode])
 
+  // Sincronização Foco ↔ YouTube: dá play no foco, pausa na pausa e carrega playlist do tópico
+  const prevYtSyncRef = useRef<string>('')
+  useEffect(() => {
+    if (!state.syncYouTube) return
+    const key = `${state.status}:${state.mode}:${state.topicId}`
+    if (key === prevYtSyncRef.current) return
+    prevYtSyncRef.current = key
+
+    if (state.status === 'running' && state.mode !== 'break') {
+      if (state.topicId) {
+        void db.youtubeTracks
+          .where('topicId')
+          .equals(state.topicId)
+          .first()
+          .then((track) => {
+            if (track && track.url !== state.youtubeUrl) {
+              setState((s) => ({ ...s, youtubeUrl: track.url }))
+            }
+            window.setTimeout(() => emitYouTubeControl('play'), 120)
+          })
+      } else {
+        emitYouTubeControl('play')
+      }
+    } else if (state.mode === 'break' || state.status === 'paused') {
+      emitYouTubeControl('pause')
+    }
+  }, [state.syncYouTube, state.status, state.mode, state.topicId, state.youtubeUrl])
+
   const update = useCallback((patch: Partial<FocusState>) => setState((s) => ({ ...s, ...patch })), [])
 
   const start = useCallback(() => {
@@ -202,6 +233,7 @@ export function FocusProvider({ children }: { children: ReactNode }) {
         let savedId: string | null = null
         if (s.sessionStart && total >= MIN_SAVE_SEC) {
           savedId = uid()
+          const sessionDate = toISODate(new Date(s.sessionStart))
           await db.focusSessions.add({
             id: savedId,
             topicId: s.topicId || undefined,
@@ -209,9 +241,27 @@ export function FocusProvider({ children }: { children: ReactNode }) {
             youtubeUrl: s.youtubeUrl || undefined,
             startedAt: s.sessionStart,
             durationSec: Math.round(total),
-            date: toISODate(new Date(s.sessionStart)),
+            date: sessionDate,
           })
           setLastFinishedId(savedId)
+
+          // Foco ↔ Hábitos: soma minutos automaticamente em hábitos ativos do mesmo tópico com unidade em Minutos
+          const addedMin = Math.round(total / 60)
+          if (s.topicId && addedMin >= 1) {
+            const topicHabits = await db.habits.where('topicId').equals(s.topicId).toArray()
+            const minuteHabits = topicHabits.filter((h) => !h.archived && h.unit && /min/i.test(h.unit))
+            for (const h of minuteHabits) {
+              const existing = await db.habitLogs.where('[habitId+date]').equals([h.id, sessionDate]).first()
+              const goal = Math.max(1, roundQty(h.dailyGoal ?? 1))
+              const curVal = existing ? roundQty(existing.value ?? goal) : 0
+              const nextVal = roundQty(curVal + addedMin)
+              if (existing) {
+                await db.habitLogs.update(existing.id, { value: nextVal })
+              } else {
+                await db.habitLogs.add({ id: uid(), habitId: h.id, date: sessionDate, value: nextVal })
+              }
+            }
+          }
         }
         if (s.taskId && s.completeTaskOnFinish) {
           await db.bullets.update(s.taskId, { status: 'done' })

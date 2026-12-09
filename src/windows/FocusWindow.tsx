@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, type FocusRating, type FocusSession } from '../db/db'
-import { formatDuration, formatMinutes, toISODate } from '../lib/date'
+import { formatDuration, formatMinutes, useToday } from '../lib/date'
 import { useFocus } from '../focus/FocusContext'
 import { AMBIENT_OPTIONS, ambientAudio, type AmbientKind } from '../focus/ambientAudio'
 import { TopicSelect, TopicTag, useTopics } from '../components/topics'
@@ -61,7 +61,7 @@ export default function FocusWindow() {
     addManualSession,
   } = useFocus()
   const { byId } = useTopics()
-  const today = toISODate()
+  const today = useToday()
   const filter = useTopicFilter().topicId
 
   const sessions = useLiveQuery(
@@ -415,6 +415,17 @@ export default function FocusWindow() {
                 onChange={(e) => update({ pauseAmbientOnBreak: e.target.checked })}
               />
               Pausar som na pausa
+            </label>
+            <label
+              className="row tight small muted"
+              title="Dá play no YouTube ao focar, pausa no intervalo e carrega a playlist do tópico"
+            >
+              <input
+                type="checkbox"
+                checked={state.syncYouTube}
+                onChange={(e) => update({ syncYouTube: e.target.checked })}
+              />
+              Sincronizar YouTube
             </label>
             {state.cycleCount > 0 && (
               <button type="button" className="chip yt-cat-pill" onClick={resetCycle}>

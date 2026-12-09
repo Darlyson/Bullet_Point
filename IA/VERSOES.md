@@ -8,6 +8,25 @@ Formato: a mudança mais recente fica no topo. Cada item diz o que mudou **para 
 
 (nada ainda)
 
+## 0.1.11 (2026-12-09)
+
+### Novo
+- **Modelos de tela (`⊞ Modelos`) estilo Unity/Photoshop**: 5 presets prontos com mini-mapa SVG (**🖥 Estação 4 Colunas**, **🎯 Foco Profundo**, **📅 Planejamento**, **🚀 Comando Completo**, **📊 Revisão & Análise**), aplicáveis na aba atual ou abrindo uma nova aba.
+- **YouTube — Modo Lateral (`◨`)**: vídeo em altura cheia à esquerda com painel lateral rolável de playlist/memória à direita (estilo YouTube).
+- **Virada automática do dia (`useToday()`)**: todas as janelas baseadas em data (`Hoje`, `Diário`, `Calendário`, `Hábitos`, `Foco`, `Gráficos`) atualizam automaticamente à meia-noite ou ao acordar o PC da suspensão.
+- **Interações entre módulos ("tudo vinculado")**:
+  - **Diário ↔ Calendário**: navegar de data no Diário acompanha no Calendário e vice-versa.
+  - **Foco ↔ YouTube**: opção no `⚙` do Foco para dar play ao iniciar Foco, pausar na Pausa e carregar automaticamente a playlist vinculada ao tópico.
+  - **Foco ↔ Hábitos**: concluir sessão de Foco de um tópico soma automaticamente os minutos nos hábitos ativos do mesmo tópico com unidade em `Minutos`.
+  - **Foco → Calendário (unificado)**: sessões de foco com tópico aparecem na cor da tag no **Calendário** (Semana, Mês, Agenda e painel lateral); quando o nome coincide com uma tarefa/evento do dia, os horários e duração (`⏱ 12:20–12:45`) são anexados na própria tarefa sem duplicar itens.
+  - **Diário / Hoje → Foco em 1 clique**: clicar em `▶` na tarefa já carrega e inicia o cronômetro se o Foco estiver parado.
+  - **`[[Nome da Nota]]` clicável** no **Diário**, **Hoje** e **Calendário**: abre (ou cria) a nota direto em **✎ Notas**.
+- **Atualização automática integrada (`tauri-plugin-updater`)**: verifica automaticamente novas versões nas Releases do GitHub, baixa em segundo plano com progresso e reinicia o app já atualizado (também disponível em `⋯ → Verificar atualizações`).
+
+### Corrigido / Melhorado
+- **Hover sem cortar texto**: botões de ação em **Foco**, **Diário** e **Hoje** agora aparecem como overlay no hover, deixando a tag de tópico alinhada à direita e liberando espaço para o texto.
+- **Menu `⋯` em Hábitos**: renderizado via portal para nunca ser cortado à esquerda quando o painel lateral estiver estreito.
+
 ## 0.1.10 (2026-12-08)
 
 ### Novo

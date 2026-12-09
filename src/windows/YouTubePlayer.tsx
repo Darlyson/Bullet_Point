@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { extractYouTubeId } from '../lib/youtube'
+import { onYouTubeControl } from '../lib/date'
 import { TopicTag } from '../components/topics'
 import type { Topic } from '../db/db'
 import {
@@ -610,6 +611,25 @@ export function YouTubePlayer({
     if (!handleRef) return
     handleRef.current = { togglePlay, toggleMute }
   })
+
+  // Responde a comandos play/pause vindos do módulo Foco (Foco ↔ YouTube)
+  useEffect(() => {
+    return onYouTubeControl((cmd) => {
+      const p = playerRef.current
+      if (!p) return
+      try {
+        if (cmd === 'play') {
+          p.playVideo()
+          setPlaying(true)
+        } else {
+          p.pauseVideo()
+          setPlaying(false)
+        }
+      } catch {
+        /* player ainda carregando */
+      }
+    })
+  }, [])
 
   const isLive = playing && duration === 0
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0
