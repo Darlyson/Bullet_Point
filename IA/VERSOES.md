@@ -8,6 +8,14 @@ Formato: a mudança mais recente fica no topo. Cada item diz o que mudou **para 
 
 (nada ainda)
 
+## 0.1.12 (2026-12-09)
+
+### Melhorado
+- **📅 Calendário (Semana e painel lateral)**:
+  - **Sobreposição estilo Google Calendar**: eventos e blocos de foco no mesmo horário agora ficam lado a lado em colunas proporcionais, sem sobrepor texto.
+  - **Blocos de foco limpos e táteis**: preenchimento colorido sólido, exibição direta do título sem poluição de horário interno, hover com elevação e seleção sincronizada com o painel lateral (mostrando avaliação e nota da sessão).
+  - **Divisor arrastável**: arraste a divisória vertical entre a grade e o painel lateral para ajustar a largura como preferir.
+
 ## 0.1.11 (2026-12-09)
 
 ### Novo

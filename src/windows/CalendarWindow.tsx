@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { db, type Bullet, type BulletType, type DailyMood, type FocusSession } from '../db/db'
+import { db, type Bullet, type BulletType, type DailyMood, type FocusRating, type FocusSession, type Topic } from '../db/db'
 import {
   addDays,
   dateLong,
@@ -42,6 +42,61 @@ const MOOD_EMOJI: Record<DailyMood, string> = {
   good: '🙂',
   ok: '😐',
   low: '😫',
+}
+
+const FOCUS_RATING_LABEL: Record<FocusRating, string> = {
+  focused: '🎯 Focado',
+  ok: '😐 Médio',
+  distracted: '😵 Distraído',
+}
+
+type WeekBlockItem =
+  | { kind: 'event'; id: string; startMin: number; endMin: number; ev: Bullet }
+  | { kind: 'focus'; id: string; startMin: number; endMin: number; session: FocusSession; topic: Topic }
+
+interface PositionedWeekBlock {
+  item: WeekBlockItem
+  col: number
+  cols: number
+}
+
+/** Algoritmo estilo Google Calendar: agrupa blocos sobrepostos e distribui lado a lado em colunas. */
+function layoutDayBlocks(items: WeekBlockItem[]): PositionedWeekBlock[] {
+  if (items.length === 0) return []
+  const sorted = [...items].sort(
+    (a, b) => a.startMin - b.startMin || b.endMin - b.startMin - (a.endMin - a.startMin),
+  )
+  const result: PositionedWeekBlock[] = []
+  let cluster: { item: WeekBlockItem; col: number }[] = []
+  let colEnds: number[] = []
+  let clusterEnd = -1
+
+  const flush = () => {
+    if (cluster.length === 0) return
+    const cols = colEnds.length
+    for (const c of cluster) result.push({ item: c.item, col: c.col, cols })
+    cluster = []
+    colEnds = []
+    clusterEnd = -1
+  }
+
+  for (const item of sorted) {
+    const effEnd = Math.max(item.endMin, item.startMin + 15)
+    if (cluster.length > 0 && item.startMin >= clusterEnd) {
+      flush()
+    }
+    let col = colEnds.findIndex((end) => end <= item.startMin)
+    if (col === -1) {
+      col = colEnds.length
+      colEnds.push(effEnd)
+    } else {
+      colEnds[col] = effEnd
+    }
+    cluster.push({ item, col })
+    if (effEnd > clusterEnd) clusterEnd = effEnd
+  }
+  flush()
+  return result
 }
 
 function monthCells(year: number, month: number): { iso: string; day: number; inMonth: boolean }[] {
@@ -179,6 +234,11 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
   const [showLayersMenu, setShowLayersMenu] = useState(false)
   const [detailTab, setDetailTab] = useState<'day' | 'month'>('day')
   const [editingId, setEditingId] = useState<string | null>(null)
+  const [selectedFocusId, setSelectedFocusId] = useState<string | null>(null)
+  const savedDetailWidth = typeof win.config?.detailWidth === 'number' ? win.config.detailWidth : 265
+  const [liveDetailWidth, setLiveDetailWidth] = useState<number | null>(null)
+  const detailWidth = liveDetailWidth ?? savedDetailWidth
+  const calBodyRef = useRef<HTMLDivElement>(null)
   const [dragOverDate, setDragOverDate] = useState<string | null>(null)
   const [dragOverAllDay, setDragOverAllDay] = useState<string | null>(null)
   const [dragOverSlot, setDragOverSlot] = useState<string | null>(null)
@@ -398,6 +458,33 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
     setViewMonth(d.getMonth())
     setConfig({ selectedDate: iso === today ? undefined : iso })
     selectJournalDate(iso)
+  }
+
+  function startDetailResize(e: React.PointerEvent<HTMLDivElement>) {
+    e.preventDefault()
+    e.stopPropagation()
+    const bodyEl = calBodyRef.current
+    if (!bodyEl) return
+    const startX = e.clientX
+    const startW = detailWidth
+    const maxW = Math.max(260, Math.min(560, Math.round(bodyEl.clientWidth * 0.55)))
+    let latestW = startW
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = startX - ev.clientX
+      latestW = Math.max(200, Math.min(maxW, Math.round(startW + dx)))
+      setLiveDetailWidth(latestW)
+    }
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+      setLiveDetailWidth(null)
+      setConfig({ detailWidth: latestW })
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
   }
 
   function focusQuickAdd(iso: string, presetTime?: string) {
@@ -732,8 +819,12 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
         </div>
       )}
 
-      {/* Área principal adaptativa (grade à esquerda + painel lateral à direita quando largo) */}
-      <div className={`cal-body ${showDetail ? 'with-detail' : ''}`}>
+      {/* Área principal adaptativa (grade à esquerda + divisor arrastável + painel lateral à direita) */}
+      <div
+        ref={calBodyRef}
+        className={`cal-body ${showDetail ? 'with-detail' : ''}`}
+        style={{ '--cal-detail-w': `${detailWidth}px` } as React.CSSProperties}
+      >
         <div className="cal-main">
           {/* VISÃO MÊS */}
           {view === 'month' && (
@@ -932,6 +1023,21 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
                   {weekDays.map((d) => {
                     const info = data?.byDate.get(d.iso)
                     const timed = layers.events ? (info?.events.filter((e) => e.time) ?? []) : []
+                    const weekItems: WeekBlockItem[] = []
+                    for (const ev of timed) {
+                      const startMin = timeToMinutes(ev.time) ?? 9 * 60
+                      const endMin = timeToMinutes(ev.endTime) ?? startMin + 60
+                      weekItems.push({ kind: 'event', id: ev.id, startMin, endMin, ev })
+                    }
+                    if (layers.focus) {
+                      for (const s of info?.focusBlocks ?? []) {
+                        const topic = s.topicId ? byId.get(s.topicId) : undefined
+                        if (!topic) continue
+                        const { startMin, endMin } = sessionTimeRange(s)
+                        weekItems.push({ kind: 'focus', id: `f-${s.id}`, startMin, endMin, session: s, topic })
+                      }
+                    }
+                    const positioned = layoutDayBlocks(weekItems)
                     const isToday = d.iso === today
                     const nowTop = ((nowMin - 6 * 60) / 60) * HOUR_H
                     return (
@@ -957,68 +1063,88 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
                         {isToday && nowTop >= 0 && nowTop <= HOURS.length * HOUR_H && (
                           <div className="cal-now-line" style={{ top: nowTop }} />
                         )}
-                        {timed.map((ev) => {
-                          const startM = timeToMinutes(ev.time) ?? 9 * 60
-                          const endM = timeToMinutes(ev.endTime) ?? startM + 60
-                          const top = Math.max(0, ((startM - 6 * 60) / 60) * HOUR_H)
-                          const height = Math.max(20, ((Math.max(30, endM - startM)) / 60) * HOUR_H)
-                          const topic = ev.topicId ? byId.get(ev.topicId) : undefined
-                          return (
-                            <div
-                              key={ev.id}
-                              onPointerDown={(e) => beginPointerDrag(e, ev)}
-                              className="cal-week-block"
-                              style={{
-                                top,
-                                height,
-                                borderLeftColor: topic?.color ?? 'var(--accent)',
-                              }}
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                pickDay(d.iso)
-                                setEditingId(ev.id)
-                              }}
-                              title={`${timeLabel(ev)} ${ev.text}`}
-                            >
-                              <span className="cal-ev-time">{ev.time}</span>
-                              <span className="yt-title">{ev.text}</span>
-                            </div>
-                          )
-                        })}
-                        {layers.focus &&
-                          (info?.focusBlocks ?? []).map((s) => {
-                            const topic = s.topicId ? byId.get(s.topicId) : undefined
-                            if (!topic) return null
-                            const { startMin, endMin, startHHMM, endHHMM } = sessionTimeRange(s)
-                            const top = Math.max(0, ((startMin - 6 * 60) / 60) * HOUR_H)
-                            const height = Math.max(18, (Math.max(15, endMin - startMin) / 60) * HOUR_H)
-                            const mins = Math.max(1, Math.round(s.durationSec / 60))
-                            const label = s.label.trim() || topic.name
+                        {positioned.map(({ item, col, cols }) => {
+                          const top = Math.max(0, ((item.startMin - 6 * 60) / 60) * HOUR_H)
+                          const leftPct = (col / cols) * 100
+                          const widthPct = (1 / cols) * 100
+                          const horizontalStyle = {
+                            left: `calc(${leftPct}% + 2px)`,
+                            width: `calc(${widthPct}% - 4px)`,
+                          }
+                          if (item.kind === 'event') {
+                            const ev = item.ev
+                            const height = Math.max(20, (Math.max(30, item.endMin - item.startMin) / 60) * HOUR_H)
+                            const topic = ev.topicId ? byId.get(ev.topicId) : undefined
                             return (
                               <div
-                                key={`f-${s.id}`}
-                                className="cal-week-block cal-week-focus"
+                                key={ev.id}
+                                onPointerDown={(e) => beginPointerDrag(e, ev)}
+                                className={`cal-week-block ${editingId === ev.id ? 'is-selected' : ''}`}
                                 style={{
                                   top,
                                   height,
-                                  borderLeftColor: topic.color,
-                                  background: `color-mix(in srgb, ${topic.color} 20%, var(--bg-2))`,
+                                  ...horizontalStyle,
+                                  borderLeftColor: topic?.color ?? 'var(--accent)',
+                                  background: topic
+                                    ? `color-mix(in srgb, ${topic.color} 22%, var(--surface-2))`
+                                    : undefined,
                                 }}
                                 onClick={(e) => {
                                   e.stopPropagation()
+                                  setSelectedFocusId(null)
                                   pickDay(d.iso)
                                   if (!showDetail) setConfig({ showDetail: true })
                                   setDetailTab('day')
+                                  setEditingId(ev.id)
                                 }}
-                                title={`⏱ ${startHHMM}–${endHHMM} (${mins} min) · ${topic.name}${s.label.trim() ? ` — ${s.label.trim()}` : ''}`}
+                                title={`${timeLabel(ev)} ${ev.text}`}
                               >
-                                <span className="cal-ev-time">
-                                  ⏱ {startHHMM}–{endHHMM}
-                                </span>
-                                <span className="yt-title">{label}</span>
+                                <span className="cal-ev-time">{ev.time}</span>
+                                <span className="yt-title">{ev.text}</span>
                               </div>
                             )
-                          })}
+                          }
+                          const s = item.session
+                          const topic = item.topic
+                          const { startHHMM, endHHMM } = sessionTimeRange(s)
+                          const height = Math.max(18, (Math.max(15, item.endMin - item.startMin) / 60) * HOUR_H)
+                          const mins = Math.max(1, Math.round(s.durationSec / 60))
+                          const label = s.label.trim() || topic.name
+                          const isSel = selectedFocusId === s.id
+                          return (
+                            <div
+                              key={item.id}
+                              role="button"
+                              tabIndex={0}
+                              className={`cal-week-block cal-week-focus ${isSel ? 'is-selected' : ''}`}
+                              style={{
+                                top,
+                                height,
+                                ...horizontalStyle,
+                                borderLeftColor: topic.color,
+                                background: `color-mix(in srgb, ${topic.color} 26%, var(--surface-2))`,
+                              }}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                setEditingId(null)
+                                setSelectedFocusId((cur) => (cur === s.id ? null : s.id))
+                                pickDay(d.iso)
+                                if (!showDetail) setConfig({ showDetail: true })
+                                setDetailTab('day')
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault()
+                                  setSelectedFocusId((cur) => (cur === s.id ? null : s.id))
+                                  pickDay(d.iso)
+                                }
+                              }}
+                              title={`⏱ ${startHHMM}–${endHHMM} (${mins} min) · ${topic.name}${s.label.trim() ? ` — ${s.label.trim()}` : ''}`}
+                            >
+                              <span className="yt-title">{label}</span>
+                            </div>
+                          )
+                        })}
                       </div>
                     )
                   })}
@@ -1132,9 +1258,15 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
           )}
         </div>
 
-        {/* Painel lateral retrátil: Detalhes do Dia + Metas do Mês (BuJo Monthly Log) */}
+        {/* Divisor arrastável + Painel lateral retrátil: Detalhes do Dia + Metas do Mês */}
         {showDetail && (
-          <aside className="cal-detail">
+          <>
+            <div
+              className={`cal-splitter ${liveDetailWidth !== null ? 'dragging' : ''}`}
+              onPointerDown={startDetailResize}
+              title="Arraste para redimensionar o painel lateral"
+            />
+            <aside className="cal-detail">
             <div className="row between" style={{ gap: 6 }}>
               <div className="focus-tabs" role="tablist">
                 <button
@@ -1261,21 +1393,38 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
                         const { startHHMM, endHHMM } = sessionTimeRange(s)
                         const mins = Math.max(1, Math.round(s.durationSec / 60))
                         const label = s.label.trim() || topic.name
+                        const isSel = selectedFocusId === s.id
                         return (
-                          <li
-                            key={`f-${s.id}`}
-                            className="cal-focus-row"
-                            style={{ borderLeftColor: topic.color }}
-                            title={`Sessão de foco: ${startHHMM}–${endHHMM} (${mins} min)`}
-                          >
-                            <span className="time">
-                              {startHHMM}–{endHHMM}
-                            </span>
-                            <span className="text yt-title" style={{ flex: 1 }}>
-                              {label}
-                            </span>
-                            <span className="cal-focus-badge">{mins}m</span>
-                            <TopicTag topic={topic} />
+                          <li key={`f-${s.id}`} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                            <div
+                              role="button"
+                              tabIndex={0}
+                              className={`cal-focus-row ${isSel ? 'is-selected' : ''}`}
+                              style={{ borderLeftColor: topic.color }}
+                              onClick={() => setSelectedFocusId((cur) => (cur === s.id ? null : s.id))}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault()
+                                  setSelectedFocusId((cur) => (cur === s.id ? null : s.id))
+                                }
+                              }}
+                              title={`Sessão de foco: ${startHHMM}–${endHHMM} (${mins} min) · Clique para detalhes`}
+                            >
+                              <span className="time">
+                                {startHHMM}–{endHHMM}
+                              </span>
+                              <span className="text yt-title" style={{ flex: 1 }}>
+                                {label}
+                              </span>
+                              <span className="cal-focus-badge">{mins}m</span>
+                              <TopicTag topic={topic} />
+                            </div>
+                            {isSel && (s.rating || s.note) && (
+                              <div className="cal-focus-note">
+                                {s.rating && <strong style={{ marginRight: 6 }}>{FOCUS_RATING_LABEL[s.rating]}</strong>}
+                                {s.note && <span>{s.note}</span>}
+                              </div>
+                            )}
                           </li>
                         )
                       })}
@@ -1408,7 +1557,8 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
                 )}
               </>
             )}
-          </aside>
+            </aside>
+          </>
         )}
       </div>
 
