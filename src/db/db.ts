@@ -78,6 +78,8 @@ export interface Bullet {
   createdAt: number
   /** Signifier do método BuJo: ★ (priority) ou ! (idea) */
   signifier?: BulletSignifier
+  /** Descrição / local opcional (exibida nos blocos do Calendário) */
+  description?: string
   /** Subtarefas / passos internos de uma tarefa */
   subtasks?: BulletSubtask[]
   /** Data para a qual a tarefa foi agendada (<) ou migrada (>) */

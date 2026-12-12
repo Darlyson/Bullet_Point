@@ -8,6 +8,18 @@ Formato: a mudança mais recente fica no topo. Cada item diz o que mudou **para 
 
 (nada ainda)
 
+## 0.1.13 (2026-12-11)
+
+### Novo
+- **📅 Calendário — Visão Mês em mosaico de quadrados (`⊞ Blocos`)**: bloquinhos coloridos proporcionais (`14px`–`26px`) na cor do tópico com micro-ícones SVG (`○` Evento, `⏱` Foco, `★`/`✓`/`•` Tarefa) e selo quadrado `+N` sem cortar fileiras (com alternador `⊞ Blocos` / `☰ Lista` no menu de Camadas).
+- **📅 Calendário — Modal flutuante padrão Google Calendar**: abre no botão `＋`, ao clicar num horário vazio na Semana ou no duplo clique do Mês, liberando o painel lateral inteiro para a lista do dia — já com campo opcional de *Descrição ou local*.
+- **📅 Calendário — 24 horas completas (`00:00 → 23:00`)** com auto-scroll para perto da hora atual e **dias adaptativos na largura (`7 → 1` dia)** mantendo no mínimo `105px` de leitura por coluna.
+- **🪟 Redimensionamento pelo canto inferior esquerdo (`sw`)** ativado em todas as janelas.
+
+### Melhorado / Corrigido
+- **📅 Calendário — Post-its e escala vertical `60px/h` (`1px = 1 min`)**: hierarquia Google Calendar (**Título → Horário `início – fim` → Descrição/nota**), altura total em tela cheia (removido limite de `360px`), painel lateral sem horários duplicados, ações `✎`/`✕` flutuantes no hover, clique que rola suavemente até o bloco no calendário, divisória lateral sem flicker com proporção (`%`) preservada entre janela pequena e tela cheia, e espaçamento/alinhamento corrigidos na visão **Agenda** e em **Blocos de foco**.
+- **Menu `⋯` instantâneo no app instalado**: consulta de inicialização com o Windows (`autostart_status`) movida para thread assíncrona sem janela de console + cache em memória no frontend, eliminando o engasgo ao abrir/fechar o menu.
+
 ## 0.1.12 (2026-12-09)
 
 ### Melhorado

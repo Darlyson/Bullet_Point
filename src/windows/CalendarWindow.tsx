@@ -33,8 +33,9 @@ interface CalLayers {
 
 const DEFAULT_LAYERS: CalLayers = { events: true, tasks: true, focus: true, mood: true }
 const WEEKDAYS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb']
-const HOURS = Array.from({ length: 18 }, (_, i) => i + 6) // 06:00 → 23:00
-const HOUR_H = 38
+const HOURS = Array.from({ length: 24 }, (_, i) => i) // 00:00 → 23:00
+const HOUR_H = 60
+const MIN_WEEK_DAY_W = 105
 const monthFmt = new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric' })
 
 const MOOD_EMOJI: Record<DailyMood, string> = {
@@ -115,12 +116,15 @@ function monthCells(year: number, month: number): { iso: string; day: number; in
   return cells
 }
 
-function weekDaysOf(iso: string): { iso: string; day: number; dow: number }[] {
+function weekDaysOf(iso: string, count = 7): { iso: string; day: number; dow: number }[] {
   const d = parseISODate(iso)
-  const start = new Date(d.getFullYear(), d.getMonth(), d.getDate() - d.getDay())
-  return Array.from({ length: 7 }, (_, i) => {
+  const start =
+    count >= 7
+      ? new Date(d.getFullYear(), d.getMonth(), d.getDate() - d.getDay())
+      : new Date(d.getFullYear(), d.getMonth(), d.getDate() - Math.floor((count - 1) / 2))
+  return Array.from({ length: count }, (_, i) => {
     const cur = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i)
-    return { iso: toISODate(cur), day: cur.getDate(), dow: i }
+    return { iso: toISODate(cur), day: cur.getDate(), dow: cur.getDay() }
   })
 }
 
@@ -194,10 +198,7 @@ function formatAttachedFocus(sessions: FocusSession[]): { short: string; title: 
     const r = sessionTimeRange(s)
     return `${r.startHHMM}–${r.endHHMM}`
   })
-  const short =
-    sessions.length === 1
-      ? `⏱ ${ranges[0]} (${totalMin}m)`
-      : `⏱ ${sessions.length}× (${totalMin}m)`
+  const short = sessions.length === 1 ? `⏱ ${totalMin}m` : `⏱ ${sessions.length}× ${totalMin}m`
   const title = `Foco registrado: ${ranges.join(', ')} · Total ${formatMinutes(totalMin * 60)}`
   return { short, title }
 }
@@ -222,6 +223,7 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
   const today = useToday()
   const selected = (win.config?.selectedDate as string) ?? today
   const view = ((win.config?.view as CalView) ?? 'month') as CalView
+  const monthStyle = ((win.config?.monthStyle as 'tiles' | 'list') ?? 'tiles') as 'tiles' | 'list'
   const showDetail = win.config?.showDetail !== false
   const layers: CalLayers = {
     ...DEFAULT_LAYERS,
@@ -234,11 +236,17 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
   const [showLayersMenu, setShowLayersMenu] = useState(false)
   const [detailTab, setDetailTab] = useState<'day' | 'month'>('day')
   const [editingId, setEditingId] = useState<string | null>(null)
+  const [selectedBulletId, setSelectedBulletId] = useState<string | null>(null)
   const [selectedFocusId, setSelectedFocusId] = useState<string | null>(null)
-  const savedDetailWidth = typeof win.config?.detailWidth === 'number' ? win.config.detailWidth : 265
-  const [liveDetailWidth, setLiveDetailWidth] = useState<number | null>(null)
-  const detailWidth = liveDetailWidth ?? savedDetailWidth
+  const pendingScrollMinRef = useRef<number | null>(null)
+  const savedDetailRatio = typeof win.config?.detailRatio === 'number' ? win.config.detailRatio : 0.3
+  const [detailRatio, setDetailRatio] = useState<number>(savedDetailRatio)
+  const [draggingSplit, setDraggingSplit] = useState(false)
   const calBodyRef = useRef<HTMLDivElement>(null)
+  const calMainRef = useRef<HTMLDivElement>(null)
+  const weekScrollRef = useRef<HTMLDivElement>(null)
+  const [weekColCount, setWeekColCount] = useState(7)
+  const [monthTileLayout, setMonthTileLayout] = useState({ size: 16, gap: 3, maxTiles: 12 })
   const [dragOverDate, setDragOverDate] = useState<string | null>(null)
   const [dragOverAllDay, setDragOverAllDay] = useState<string | null>(null)
   const [dragOverSlot, setDragOverSlot] = useState<string | null>(null)
@@ -262,9 +270,12 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
   const { byId } = useTopics()
   const gcal = useGoogleStatus()
 
-  // Composer rápido do dia
+  // Modal flutuante de criação rápida (padrão Google Calendar)
+  const [createOpen, setCreateOpen] = useState(false)
   const [newType, setNewType] = useState<BulletType>('event')
+  const [newDate, setNewDate] = useState('')
   const [newText, setNewText] = useState('')
+  const [newDesc, setNewDesc] = useState('')
   const [newTime, setNewTime] = useState('')
   const [newEndTime, setNewEndTime] = useState('')
   const [newRepeat, setNewRepeat] = useState<RepeatMode>('none')
@@ -294,13 +305,73 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
     return () => window.clearInterval(t)
   }, [])
 
+  // Mede a largura/altura de .cal-main para adaptar dias na Semana e nº exato de quadrados inteiros no Mês
+  useEffect(() => {
+    const el = calMainRef.current
+    if (!el) return
+    const update = () => {
+      const avail = Math.max(0, el.clientWidth - 46)
+      const count = Math.max(1, Math.min(7, Math.floor(avail / MIN_WEEK_DAY_W)))
+      setWeekColCount((prev) => (prev === count ? prev : count))
+
+      const cellW = Math.max(15, (el.clientWidth - 24) / 7 - 12)
+      const cellH = Math.max(15, (el.clientHeight - 44) / 6 - 26)
+      const size = Math.max(14, Math.min(26, Math.round(Math.min(cellW / 6.5, cellH / 3.2))))
+      const gap = size >= 20 ? 4 : 3
+      const step = size + gap
+      const tileCols = Math.max(1, Math.floor((cellW + gap) / step))
+      const tileRows = Math.max(1, Math.floor((cellH + gap) / step))
+      const maxTiles = Math.max(2, tileCols * tileRows)
+      setMonthTileLayout((prev) =>
+        prev.size === size && prev.gap === gap && prev.maxTiles === maxTiles
+          ? prev
+          : { size, gap, maxTiles },
+      )
+    }
+    update()
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  // Ao abrir a visão Semana, rola automaticamente para o item clicado ou para perto da hora atual
+  useEffect(() => {
+    if (view !== 'week') return
+    const el = weekScrollRef.current
+    if (!el) return
+    if (pendingScrollMinRef.current !== null) {
+      const targetTop = Math.max(0, (pendingScrollMinRef.current / 60) * HOUR_H - el.clientHeight / 3)
+      pendingScrollMinRef.current = null
+      el.scrollTo({ top: targetTop, behavior: 'smooth' })
+      return
+    }
+    const targetHour = Math.max(0, Math.min(18, Math.floor(nowMin / 60) - 2))
+    el.scrollTop = targetHour * HOUR_H
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view])
+
+  function jumpToCalendarTime(startMin: number | null, opts: { bulletId?: string | null; focusId?: string | null }) {
+    if (opts.bulletId !== undefined) setSelectedBulletId(opts.bulletId)
+    if (opts.focusId !== undefined) setSelectedFocusId(opts.focusId)
+    if (startMin === null) return
+    if (view !== 'week') {
+      pendingScrollMinRef.current = startMin
+      setConfig({ view: 'week' })
+      return
+    }
+    const el = weekScrollRef.current
+    if (!el) return
+    const targetTop = Math.max(0, (startMin / 60) * HOUR_H - el.clientHeight / 3)
+    el.scrollTo({ top: targetTop, behavior: 'smooth' })
+  }
+
   const cells = useMemo(() => monthCells(viewYear, viewMonth), [viewYear, viewMonth])
-  const weekDays = useMemo(() => weekDaysOf(selected), [selected])
+  const weekDays = useMemo(() => weekDaysOf(selected, weekColCount), [selected, weekColCount])
 
   const rangeStart = view === 'week' ? weekDays[0].iso : view === 'agenda' ? selected : cells[0].iso
   const rangeEnd =
     view === 'week'
-      ? weekDays[6].iso
+      ? weekDays[weekDays.length - 1].iso
       : view === 'agenda'
         ? addDays(selected, 30)
         : cells[cells.length - 1].iso
@@ -440,7 +511,7 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
 
   function shiftPeriod(delta: number) {
     if (view === 'week') {
-      pickDay(addDays(selected, delta * 7))
+      pickDay(addDays(selected, delta * weekColCount))
       return
     }
     if (view === 'agenda') {
@@ -464,23 +535,25 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
     e.preventDefault()
     e.stopPropagation()
     const bodyEl = calBodyRef.current
-    if (!bodyEl) return
+    if (!bodyEl || bodyEl.clientWidth <= 0) return
+    const totalW = bodyEl.clientWidth
     const startX = e.clientX
-    const startW = detailWidth
-    const maxW = Math.max(260, Math.min(560, Math.round(bodyEl.clientWidth * 0.55)))
-    let latestW = startW
+    const startW = Math.max(190, Math.min(totalW * 0.55, totalW * detailRatio))
+    let latestRatio = detailRatio
+    setDraggingSplit(true)
 
     const onMove = (ev: PointerEvent) => {
       const dx = startX - ev.clientX
-      latestW = Math.max(200, Math.min(maxW, Math.round(startW + dx)))
-      setLiveDetailWidth(latestW)
+      const nextW = Math.max(190, Math.min(totalW * 0.55, startW + dx))
+      latestRatio = Math.max(0.18, Math.min(0.55, Number((nextW / totalW).toFixed(4))))
+      setDetailRatio(latestRatio)
     }
     const onUp = () => {
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
-      setLiveDetailWidth(null)
-      setConfig({ detailWidth: latestW })
+      setDraggingSplit(false)
+      setConfig({ detailRatio: latestRatio })
     }
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
@@ -489,8 +562,10 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
 
   function focusQuickAdd(iso: string, presetTime?: string) {
     pickDay(iso)
-    if (!showDetail) setConfig({ showDetail: true })
-    setDetailTab('day')
+    setNewDate(iso)
+    setNewText('')
+    setNewDesc('')
+    setNewRepeat('none')
     if (presetTime) {
       setNewType('event')
       setNewTime(presetTime)
@@ -498,12 +573,98 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
       if (Number.isFinite(h)) {
         setNewEndTime(`${String(Math.min(23, h + 1)).padStart(2, '0')}:${String(m || 0).padStart(2, '0')}`)
       }
+    } else {
+      setNewTime('')
+      setNewEndTime('')
     }
+    setCreateOpen(true)
     window.setTimeout(() => quickInputRef.current?.focus(), 40)
   }
 
   function toggleLayer(key: keyof CalLayers) {
     setConfig({ layers: { ...layers, [key]: !layers[key] } })
+  }
+
+  /** Exclusivo do modo TESTE (DEV): alterna um pacote completo de dados de teste na semana atual. */
+  async function toggleDevCalendarSeed() {
+    if (!import.meta.env.DEV) return
+    const PREFIX = 'dev-test-cal-'
+    const [existingB, existingS, existingT] = await Promise.all([
+      db.bullets.where('id').startsWith(PREFIX).toArray(),
+      db.focusSessions.where('id').startsWith(PREFIX).toArray(),
+      db.topics.where('id').startsWith(PREFIX).toArray(),
+    ])
+    if (existingB.length > 0 || existingS.length > 0 || existingT.length > 0) {
+      await db.transaction('rw', [db.bullets, db.focusSessions, db.topics], async () => {
+        await db.bullets.bulkDelete(existingB.map((x) => x.id))
+        await db.focusSessions.bulkDelete(existingS.map((x) => x.id))
+        await db.topics.bulkDelete(existingT.map((x) => x.id))
+      })
+      return
+    }
+
+    const d0 = selected
+    const dPrev = addDays(d0, -1)
+    const dNext = addDays(d0, 1)
+    const dNext2 = addDays(d0, 2)
+    const now = Date.now()
+
+    const mkTs = (iso: string, hh: number, mm: number) => {
+      const p = parseISODate(iso)
+      return new Date(p.getFullYear(), p.getMonth(), p.getDate(), hh, mm, 0, 0).getTime()
+    }
+
+    const tEstudo = `${PREFIX}topic-estudo`
+    const tDev = `${PREFIX}topic-dev`
+    const tSaude = `${PREFIX}topic-saude`
+    const tLazer = `${PREFIX}topic-lazer`
+
+    await db.transaction('rw', [db.bullets, db.focusSessions, db.topics], async () => {
+      await db.topics.bulkPut([
+        { id: tEstudo, name: 'Estudo', color: '#6E81ED', createdAt: now },
+        { id: tDev, name: 'Game Dev', color: '#F97316', createdAt: now + 1 },
+        { id: tSaude, name: 'Saúde', color: '#22C55E', createdAt: now + 2 },
+        { id: tLazer, name: 'Lazer', color: '#EC4899', createdAt: now + 3 },
+      ])
+
+      await db.bullets.bulkPut([
+        // Dia inteiro
+        { id: `${PREFIX}b-allday`, date: d0, type: 'event', status: 'open', text: 'Entrega Sprint (dia todo)', topicId: tDev, createdAt: now + 10 },
+        // Madrugada (24h)
+        { id: `${PREFIX}b-night`, date: d0, type: 'event', status: 'open', text: 'Build da madrugada', description: 'Deploy e testes finais', time: '01:30', endTime: '02:30', topicId: tDev, createdAt: now + 11 },
+        // 15 min ultra-curto
+        { id: `${PREFIX}b-15m`, date: d0, type: 'event', status: 'open', text: 'Daily rápida (15m)', description: 'Alinhamento de equipe', time: '09:00', endTime: '09:15', topicId: tDev, createdAt: now + 12 },
+        // 30 min (metade da hora)
+        { id: `${PREFIX}b-30m`, date: d0, type: 'event', status: 'open', text: 'Revisão de código (30m)', description: 'PR do calendário', time: '09:30', endTime: '10:00', topicId: tDev, createdAt: now + 13 },
+        // 1h com 3 elementos (Título + Horário + Descrição)
+        { id: `${PREFIX}b-1h`, date: d0, type: 'event', status: 'open', text: 'UFPB - Engenharia', description: 'Centro de Informática - Sala 204', time: '10:30', endTime: '11:30', topicId: tEstudo, createdAt: now + 14 },
+        // Sobreposição dupla (evento 14:00-16:00 + foco 13:45-14:35)
+        { id: `${PREFIX}b-ov1`, date: d0, type: 'event', status: 'open', text: 'CheckPoint Projeto', description: 'Apresentação de progresso com o time e revisão de metas', time: '14:00', endTime: '16:00', topicId: tEstudo, createdAt: now + 15 },
+        // Sobreposição tripla (17:00-18:00)
+        { id: `${PREFIX}b-ov3a`, date: d0, type: 'event', status: 'open', text: 'Treino Academia', description: 'Peito e tríceps', time: '17:00', endTime: '18:00', topicId: tSaude, createdAt: now + 16 },
+        { id: `${PREFIX}b-ov3b`, date: d0, type: 'event', status: 'open', text: 'Call rápida', description: 'Discord', time: '17:15', endTime: '17:45', topicId: tDev, createdAt: now + 17 },
+        // Noite
+        { id: `${PREFIX}b-late`, date: d0, type: 'event', status: 'open', text: 'Leitura noturna', description: 'Capítulo 4', time: '22:30', endTime: '23:30', topicId: tLazer, createdAt: now + 18 },
+        // Tarefas (1 unificada com foco + 1 aberta)
+        { id: `${PREFIX}b-task1`, date: d0, type: 'task', status: 'open', signifier: 'priority', text: 'Refatorar grade semanal', topicId: tDev, createdAt: now + 19 },
+        { id: `${PREFIX}b-task2`, date: d0, type: 'task', status: 'done', text: 'Testar auto-update', topicId: tDev, createdAt: now + 20 },
+        // Dias vizinhos
+        { id: `${PREFIX}b-prev`, date: dPrev, type: 'event', status: 'open', text: 'Psicólogo', description: 'Consulta online', time: '14:20', endTime: '15:20', topicId: tSaude, createdAt: now + 21 },
+        { id: `${PREFIX}b-next`, date: dNext, type: 'event', status: 'open', text: 'Prova de Cálculo', description: 'Bloco B - Auditório', time: '10:00', endTime: '12:00', topicId: tEstudo, createdAt: now + 22 },
+        { id: `${PREFIX}b-next2`, date: dNext2, type: 'event', status: 'open', text: 'Cinema com amigos', description: 'Shopping Mangabeira', time: '19:30', endTime: '21:30', topicId: tLazer, createdAt: now + 23 },
+      ])
+
+      await db.focusSessions.bulkPut([
+        // 25 min avulso
+        { id: `${PREFIX}s-25m`, date: d0, topicId: tLazer, label: 'Genshin Daily', startedAt: mkTs(d0, 8, 10), durationSec: 25 * 60, rating: 'ok', note: 'Missões rápidas da manhã' },
+        // 50 min unificado com a tarefa 'Refatorar grade semanal'
+        { id: `${PREFIX}s-50m-u`, date: d0, topicId: tDev, label: 'Refatorar grade semanal', startedAt: mkTs(d0, 12, 10), durationSec: 50 * 60, rating: 'focused', note: 'Ajustado cálculo de colunas e altura proporcional' },
+        // 50 min sobrepondo CheckPoint (13:45-14:35)
+        { id: `${PREFIX}s-50m-ov`, date: d0, topicId: tDev, label: 'Estruturando código', startedAt: mkTs(d0, 13, 45), durationSec: 50 * 60, rating: 'focused', note: 'Quase finalizando a parte visual' },
+        // 40 min formando sobreposição tripla às 17:00
+        { id: `${PREFIX}s-40m-ov3`, date: d0, topicId: tEstudo, label: 'Estudo dirigido', startedAt: mkTs(d0, 17, 0), durationSec: 40 * 60, rating: 'distracted', note: 'Muitas interrupções no meio' },
+      ])
+    })
   }
 
   async function addQuick(e: React.FormEvent) {
@@ -514,11 +675,12 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
         ? { time: newTime, endTime: newEndTime && newEndTime > newTime ? newEndTime : undefined }
         : {}
 
-    const dates: string[] = [selected]
+    const targetDate = newDate || selected
+    const dates: string[] = [targetDate]
     if (newType === 'event' && newRepeat === 'weekly') {
-      for (let i = 1; i < 8; i++) dates.push(addDays(selected, i * 7))
+      for (let i = 1; i < 8; i++) dates.push(addDays(targetDate, i * 7))
     } else if (newType === 'event' && newRepeat === 'monthly') {
-      for (let i = 1; i < 6; i++) dates.push(addMonthsISO(selected, i))
+      for (let i = 1; i < 6; i++) dates.push(addMonthsISO(targetDate, i))
     }
 
     const baseCreated = Date.now()
@@ -530,6 +692,7 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
           type: newType,
           status: 'open',
           text: newText.trim(),
+          description: newType === 'event' && newDesc.trim() ? newDesc.trim() : undefined,
           topicId: activeTopicId || undefined,
           createdAt: baseCreated + i,
           ...timePatch,
@@ -537,9 +700,12 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
       }
     })
     setNewText('')
+    setNewDesc('')
     setNewTime('')
     setNewEndTime('')
     setNewRepeat('none')
+    setCreateOpen(false)
+    if (targetDate !== selected) pickDay(targetDate)
   }
 
   async function addMonthlyGoal(e: React.FormEvent) {
@@ -683,7 +849,9 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
   const monthLabel = monthFmt.format(new Date(viewYear, viewMonth, 1))
   const headerTitle =
     view === 'week'
-      ? `${weekDays[0].day}/${weekDays[0].iso.slice(5, 7)} – ${weekDays[6].day}/${weekDays[6].iso.slice(5, 7)}`
+      ? weekDays.length === 1
+        ? `${WEEKDAYS[weekDays[0].dow]}, ${weekDays[0].day}/${weekDays[0].iso.slice(5, 7)}`
+        : `${weekDays[0].day}/${weekDays[0].iso.slice(5, 7)} – ${weekDays[weekDays.length - 1].day}/${weekDays[weekDays.length - 1].iso.slice(5, 7)}`
       : view === 'agenda'
         ? `Próximos 30 dias`
         : monthLabel
@@ -734,6 +902,26 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
               </button>
             ))}
           </div>
+
+          <button
+            type="button"
+            className="yt-mini-icon active"
+            onClick={() => focusQuickAdd(selected)}
+            title="Criar evento, tarefa ou nota (ou clique num horário vazio)"
+          >
+            ＋
+          </button>
+
+          {import.meta.env.DEV && (
+            <button
+              type="button"
+              className="yt-mini-icon"
+              onClick={() => void toggleDevCalendarSeed()}
+              title="DEV: Popular ou limpar dados de teste nesta semana (15m, 30m, 1h, sobreposições, madrugada, focos)"
+            >
+              🧪
+            </button>
+          )}
 
           <button
             type="button"
@@ -807,6 +995,16 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
               {l.label}
             </button>
           ))}
+          {view === 'month' && (
+            <button
+              type="button"
+              className="chip yt-cat-pill active"
+              onClick={() => setConfig({ monthStyle: monthStyle === 'tiles' ? 'list' : 'tiles' })}
+              title="Alternar estilo da visão Mês entre quadrados coloridos e lista"
+            >
+              {monthStyle === 'tiles' ? '⊞ Blocos' : '☰ Lista'}
+            </button>
+          )}
           <button
             type="button"
             className="yt-mini-icon"
@@ -823,12 +1021,20 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
       <div
         ref={calBodyRef}
         className={`cal-body ${showDetail ? 'with-detail' : ''}`}
-        style={{ '--cal-detail-w': `${detailWidth}px` } as React.CSSProperties}
+        style={{ '--cal-detail-pct': `${(detailRatio * 100).toFixed(2)}%` } as React.CSSProperties}
       >
-        <div className="cal-main">
+        <div ref={calMainRef} className="cal-main">
           {/* VISÃO MÊS */}
           {view === 'month' && (
-            <div className="cal-grid">
+            <div
+              className="cal-grid"
+              style={
+                {
+                  '--cal-tile-size': `${monthTileLayout.size}px`,
+                  '--cal-tile-gap': `${monthTileLayout.gap}px`,
+                } as React.CSSProperties
+              }
+            >
               {WEEKDAYS.map((w) => (
                 <div key={w} className="cal-head">
                   {w}
@@ -877,67 +1083,204 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
                       </span>
                     </div>
 
-                    {(layers.events || layers.focus) && (
-                      <div className="cal-events">
-                        {layers.events &&
-                          info?.events.slice(0, 2).map((ev) => {
+                    {monthStyle === 'tiles' ? (
+                      (() => {
+                        type TileItem = {
+                          key: string
+                          kind: 'event' | 'focus' | 'task'
+                          color: string
+                          done?: boolean
+                          priority?: boolean
+                          title: string
+                          onClick: () => void
+                        }
+                        const tiles: TileItem[] = []
+                        if (layers.events) {
+                          for (const ev of info?.events ?? []) {
                             const topic = ev.topicId ? byId.get(ev.topicId) : undefined
-                            return (
-                              <div
-                                key={ev.id}
-                                onPointerDown={(e) => beginPointerDrag(e, ev)}
-                                className="cal-ev"
-                                style={topic ? { borderLeftColor: topic.color } : undefined}
-                                title={`${ev.time ? ev.time + ' ' : ''}${ev.text} (arraste para outro dia)`}
+                            tiles.push({
+                              key: `te-${ev.id}`,
+                              kind: 'event',
+                              color: topic?.color ?? 'var(--accent)',
+                              title: `○ ${ev.time ? `${timeLabel(ev)} · ` : ''}${ev.text}${topic ? ` (${topic.name})` : ''}`,
+                              onClick: () => {
+                                pickDay(c.iso)
+                                setSelectedBulletId(ev.id)
+                                setSelectedFocusId(null)
+                              },
+                            })
+                          }
+                        }
+                        if (layers.focus) {
+                          const eventNames = new Set(
+                            layers.events ? (info?.events ?? []).map((ev) => normLabel(ev.text)).filter(Boolean) : [],
+                          )
+                          for (const s of info?.focusBlocks ?? []) {
+                            if (!s.topicId || !byId.has(s.topicId) || eventNames.has(normLabel(s.label))) continue
+                            const topic = byId.get(s.topicId)!
+                            const { startHHMM, endHHMM } = sessionTimeRange(s)
+                            const mins = Math.max(1, Math.round(s.durationSec / 60))
+                            const label = s.label.trim() || topic.name
+                            tiles.push({
+                              key: `tf-${s.id}`,
+                              kind: 'focus',
+                              color: topic.color,
+                              title: `⏱ ${startHHMM}–${endHHMM} (${mins}m) · ${label} (${topic.name})`,
+                              onClick: () => {
+                                pickDay(c.iso)
+                                setSelectedFocusId(s.id)
+                                setSelectedBulletId(null)
+                              },
+                            })
+                          }
+                        }
+                        if (layers.tasks) {
+                          for (const tk of info?.tasks ?? []) {
+                            const topic = tk.topicId ? byId.get(tk.topicId) : undefined
+                            tiles.push({
+                              key: `tt-${tk.id}`,
+                              kind: 'task',
+                              color: topic?.color ?? '#94a3b8',
+                              done: tk.status === 'done',
+                              priority: tk.signifier === 'priority',
+                              title: `${tk.status === 'done' ? '×' : '•'} ${tk.text}${topic ? ` (${topic.name})` : ''}`,
+                              onClick: () => {
+                                pickDay(c.iso)
+                                setSelectedBulletId(tk.id)
+                                setSelectedFocusId(null)
+                              },
+                            })
+                          }
+                        }
+                        const overflow = tiles.length > monthTileLayout.maxTiles ? tiles.length - (monthTileLayout.maxTiles - 1) : 0
+                        const shown = overflow > 0 ? tiles.slice(0, monthTileLayout.maxTiles - 1) : tiles
+                        return (
+                          <div className="cal-tiles">
+                            {shown.map((t) => (
+                              <span
+                                key={t.key}
+                                className={`cal-tile is-${t.kind} ${t.done ? 'is-done' : ''}`}
+                                style={
+                                  t.kind === 'focus'
+                                    ? {
+                                        background: `color-mix(in srgb, ${t.color} 32%, transparent)`,
+                                        borderColor: t.color,
+                                      }
+                                    : t.kind === 'event'
+                                      ? {
+                                          background: `color-mix(in srgb, ${t.color} 76%, var(--surface-2))`,
+                                          borderColor: t.color,
+                                        }
+                                      : {
+                                          background: `color-mix(in srgb, ${t.color} 50%, var(--surface-2))`,
+                                          borderColor: `color-mix(in srgb, ${t.color} 80%, transparent)`,
+                                        }
+                                }
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  t.onClick()
+                                }}
+                                title={t.title}
                               >
-                                {ev.time && <span className="cal-ev-time">{ev.time}</span>}
-                                <span>{ev.text}</span>
-                              </div>
-                            )
-                          })}
-                        {layers.focus &&
-                          (() => {
-                            const shownEv = layers.events ? Math.min(2, info?.events.length ?? 0) : 0
-                            const maxFocus = Math.max(1, 3 - shownEv)
-                            const eventNames = new Set(
-                              layers.events ? (info?.events ?? []).map((ev) => normLabel(ev.text)).filter(Boolean) : [],
-                            )
-                            const blocks = (info?.focusBlocks ?? []).filter(
-                              (s) => s.topicId && byId.has(s.topicId) && !eventNames.has(normLabel(s.label)),
-                            )
-                            const overflowEv = layers.events ? Math.max(0, (info?.events.length ?? 0) - 2) : 0
-                            const overflowFocus = Math.max(0, blocks.length - maxFocus)
-                            const totalOverflow = overflowEv + overflowFocus
-                            return (
-                              <>
-                                {blocks.slice(0, maxFocus).map((s) => {
-                                  const topic = byId.get(s.topicId!)!
-                                  const { startHHMM, endHHMM } = sessionTimeRange(s)
-                                  const mins = Math.max(1, Math.round(s.durationSec / 60))
-                                  const label = s.label.trim() || topic.name
-                                  return (
-                                    <div
-                                      key={`f-${s.id}`}
-                                      className="cal-ev cal-ev-focus"
-                                      style={{
-                                        borderLeftColor: topic.color,
-                                        background: `color-mix(in srgb, ${topic.color} 16%, transparent)`,
-                                      }}
-                                      title={`⏱ ${startHHMM}–${endHHMM} (${mins} min) · ${topic.name}${s.label.trim() ? ` — ${s.label.trim()}` : ''}`}
-                                    >
-                                      <span className="cal-ev-time">⏱ {startHHMM}</span>
-                                      <span>{label}</span>
-                                    </div>
-                                  )
-                                })}
-                                {totalOverflow > 0 && <div className="cal-more">+{totalOverflow} mais</div>}
-                              </>
-                            )
-                          })()}
-                        {!layers.focus && layers.events && info && info.events.length > 2 && (
-                          <div className="cal-more">+{info.events.length - 2} mais</div>
-                        )}
-                      </div>
+                                {t.kind === 'event' ? (
+                                  <svg width="8" height="8" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                                    <circle cx="6" cy="6" r="3.8" />
+                                  </svg>
+                                ) : t.kind === 'focus' ? (
+                                  <svg width="9" height="9" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+                                    <circle cx="7" cy="7.5" r="4.5" />
+                                    <path d="M7 5.2v2.4l1.6 1" />
+                                    <path d="M5.5 1.5h3" />
+                                  </svg>
+                                ) : t.done ? (
+                                  <svg width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                    <polyline points="2.2 6.4 4.8 9 9.8 3.2" />
+                                  </svg>
+                                ) : t.priority ? (
+                                  <svg width="9" height="9" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+                                    <path d="M6 1.2l1.4 3 3.3.4-2.4 2.2.6 3.2L6 8.4 3.1 10l.6-3.2L1.3 4.6l3.3-.4z" />
+                                  </svg>
+                                ) : (
+                                  <svg width="6" height="6" viewBox="0 0 8 8" fill="currentColor" aria-hidden="true">
+                                    <circle cx="4" cy="4" r="2.6" />
+                                  </svg>
+                                )}
+                              </span>
+                            ))}
+                            {overflow > 0 && (
+                              <span
+                                className="cal-tile is-more"
+                                title={`+${overflow} item(ns) neste dia (clique para ver todos)`}
+                              >
+                                +{overflow}
+                              </span>
+                            )}
+                          </div>
+                        )
+                      })()
+                    ) : (
+                      (layers.events || layers.focus) && (
+                        <div className="cal-events">
+                          {layers.events &&
+                            info?.events.slice(0, 2).map((ev) => {
+                              const topic = ev.topicId ? byId.get(ev.topicId) : undefined
+                              return (
+                                <div
+                                  key={ev.id}
+                                  onPointerDown={(e) => beginPointerDrag(e, ev)}
+                                  className="cal-ev"
+                                  style={topic ? { borderLeftColor: topic.color } : undefined}
+                                  title={`${ev.time ? ev.time + ' ' : ''}${ev.text} (arraste para outro dia)`}
+                                >
+                                  {ev.time && <span className="cal-ev-time">{ev.time}</span>}
+                                  <span>{ev.text}</span>
+                                </div>
+                              )
+                            })}
+                          {layers.focus &&
+                            (() => {
+                              const shownEv = layers.events ? Math.min(2, info?.events.length ?? 0) : 0
+                              const maxFocus = Math.max(1, 3 - shownEv)
+                              const eventNames = new Set(
+                                layers.events ? (info?.events ?? []).map((ev) => normLabel(ev.text)).filter(Boolean) : [],
+                              )
+                              const blocks = (info?.focusBlocks ?? []).filter(
+                                (s) => s.topicId && byId.has(s.topicId) && !eventNames.has(normLabel(s.label)),
+                              )
+                              const overflowEv = layers.events ? Math.max(0, (info?.events.length ?? 0) - 2) : 0
+                              const overflowFocus = Math.max(0, blocks.length - maxFocus)
+                              const totalOverflow = overflowEv + overflowFocus
+                              return (
+                                <>
+                                  {blocks.slice(0, maxFocus).map((s) => {
+                                    const topic = byId.get(s.topicId!)!
+                                    const { startHHMM, endHHMM } = sessionTimeRange(s)
+                                    const mins = Math.max(1, Math.round(s.durationSec / 60))
+                                    const label = s.label.trim() || topic.name
+                                    return (
+                                      <div
+                                        key={`f-${s.id}`}
+                                        className="cal-ev cal-ev-focus"
+                                        style={{
+                                          borderLeftColor: topic.color,
+                                          background: `color-mix(in srgb, ${topic.color} 16%, transparent)`,
+                                        }}
+                                        title={`⏱ ${startHHMM}–${endHHMM} (${mins} min) · ${topic.name}${s.label.trim() ? ` — ${s.label.trim()}` : ''}`}
+                                      >
+                                        <span className="cal-ev-time">⏱ {startHHMM}</span>
+                                        <span>{label}</span>
+                                      </div>
+                                    )
+                                  })}
+                                  {totalOverflow > 0 && <div className="cal-more">+{totalOverflow} mais</div>}
+                                </>
+                              )
+                            })()}
+                          {!layers.focus && layers.events && info && info.events.length > 2 && (
+                            <div className="cal-more">+{info.events.length - 2} mais</div>
+                          )}
+                        </div>
+                      )
                     )}
                   </div>
                 )
@@ -947,7 +1290,7 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
 
           {/* VISÃO SEMANA (TIMEBLOCKING) */}
           {view === 'week' && (
-            <div className="cal-week">
+            <div className="cal-week" style={{ '--cal-week-cols': weekDays.length } as React.CSSProperties}>
               <div className="cal-week-head">
                 <div className="cal-week-gutter" />
                 {weekDays.map((d) => {
@@ -1010,8 +1353,8 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
                 })}
               </div>
 
-              {/* Grade de horas 06:00 → 23:00 */}
-              <div className="cal-week-scroll">
+              {/* Grade de horas 00:00 → 23:00 */}
+              <div ref={weekScrollRef} className="cal-week-scroll">
                 <div className="cal-week-grid" style={{ height: HOURS.length * HOUR_H }}>
                   <div className="cal-week-hours">
                     {HOURS.map((h) => (
@@ -1039,7 +1382,7 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
                     }
                     const positioned = layoutDayBlocks(weekItems)
                     const isToday = d.iso === today
-                    const nowTop = ((nowMin - 6 * 60) / 60) * HOUR_H
+                    const nowTop = (nowMin / 60) * HOUR_H
                     return (
                       <div
                         key={d.iso}
@@ -1064,7 +1407,7 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
                           <div className="cal-now-line" style={{ top: nowTop }} />
                         )}
                         {positioned.map(({ item, col, cols }) => {
-                          const top = Math.max(0, ((item.startMin - 6 * 60) / 60) * HOUR_H)
+                          const top = Math.max(0, (item.startMin / 60) * HOUR_H)
                           const leftPct = (col / cols) * 100
                           const widthPct = (1 / cols) * 100
                           const horizontalStyle = {
@@ -1073,13 +1416,15 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
                           }
                           if (item.kind === 'event') {
                             const ev = item.ev
-                            const height = Math.max(20, (Math.max(30, item.endMin - item.startMin) / 60) * HOUR_H)
+                            const durMin = Math.max(1, item.endMin - item.startMin)
+                            const height = Math.max(20, (durMin / 60) * HOUR_H)
                             const topic = ev.topicId ? byId.get(ev.topicId) : undefined
+                            const rangeText = ev.time ? (ev.endTime ? `${ev.time} – ${ev.endTime}` : ev.time) : ''
                             return (
                               <div
                                 key={ev.id}
                                 onPointerDown={(e) => beginPointerDrag(e, ev)}
-                                className={`cal-week-block ${editingId === ev.id ? 'is-selected' : ''}`}
+                                className={`cal-week-block ${height < 30 ? 'compact' : ''} ${editingId === ev.id || selectedBulletId === ev.id ? 'is-selected' : ''}`}
                                 style={{
                                   top,
                                   height,
@@ -1092,22 +1437,32 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
                                 onClick={(e) => {
                                   e.stopPropagation()
                                   setSelectedFocusId(null)
+                                  setSelectedBulletId(ev.id)
                                   pickDay(d.iso)
                                   if (!showDetail) setConfig({ showDetail: true })
                                   setDetailTab('day')
                                   setEditingId(ev.id)
                                 }}
-                                title={`${timeLabel(ev)} ${ev.text}`}
+                                title={`${ev.text}${rangeText ? `\n${rangeText}` : ''}${ev.description ? `\n${ev.description}` : ''}`}
                               >
-                                <span className="cal-ev-time">{ev.time}</span>
-                                <span className="yt-title">{ev.text}</span>
+                                <span className="cal-block-title">{ev.text}</span>
+                                {height >= 30 && rangeText && <span className="cal-block-time">{rangeText}</span>}
+                                {height >= 48 && ev.description && (
+                                  <span
+                                    className="cal-block-desc"
+                                    style={{ WebkitLineClamp: height >= 72 ? 2 : 1 }}
+                                  >
+                                    {ev.description}
+                                  </span>
+                                )}
                               </div>
                             )
                           }
                           const s = item.session
                           const topic = item.topic
                           const { startHHMM, endHHMM } = sessionTimeRange(s)
-                          const height = Math.max(18, (Math.max(15, item.endMin - item.startMin) / 60) * HOUR_H)
+                          const durMin = Math.max(1, item.endMin - item.startMin)
+                          const height = Math.max(20, (durMin / 60) * HOUR_H)
                           const mins = Math.max(1, Math.round(s.durationSec / 60))
                           const label = s.label.trim() || topic.name
                           const isSel = selectedFocusId === s.id
@@ -1116,7 +1471,7 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
                               key={item.id}
                               role="button"
                               tabIndex={0}
-                              className={`cal-week-block cal-week-focus ${isSel ? 'is-selected' : ''}`}
+                              className={`cal-week-block cal-week-focus ${height < 30 ? 'compact' : ''} ${isSel ? 'is-selected' : ''}`}
                               style={{
                                 top,
                                 height,
@@ -1139,9 +1494,22 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
                                   pickDay(d.iso)
                                 }
                               }}
-                              title={`⏱ ${startHHMM}–${endHHMM} (${mins} min) · ${topic.name}${s.label.trim() ? ` — ${s.label.trim()}` : ''}`}
+                              title={`${label}\n${startHHMM} – ${endHHMM} (${mins} min) · ${topic.name}${s.note ? `\n${s.note}` : ''}`}
                             >
-                              <span className="yt-title">{label}</span>
+                              <span className="cal-block-title">{label}</span>
+                              {height >= 30 && (
+                                <span className="cal-block-time">
+                                  {startHHMM} – {endHHMM}
+                                </span>
+                              )}
+                              {height >= 48 && s.note && (
+                                <span
+                                  className="cal-block-desc"
+                                  style={{ WebkitLineClamp: height >= 72 ? 2 : 1 }}
+                                >
+                                  {s.note}
+                                </span>
+                              )}
                             </div>
                           )
                         })}
@@ -1262,7 +1630,7 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
         {showDetail && (
           <>
             <div
-              className={`cal-splitter ${liveDetailWidth !== null ? 'dragging' : ''}`}
+              className={`cal-splitter ${draggingSplit ? 'dragging' : ''}`}
               onPointerDown={startDetailResize}
               title="Arraste para redimensionar o painel lateral"
             />
@@ -1316,17 +1684,40 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
                     const focusTopic = attached?.[0]?.topicId ? byId.get(attached[0].topicId) : undefined
                     const displayTopic = (b.topicId ? byId.get(b.topicId) : undefined) ?? focusTopic
                     const attachedInfo = attached && attached.length > 0 ? formatAttachedFocus(attached) : null
+                    const jumpMin =
+                      b.type === 'event' && b.time
+                        ? timeToMinutes(b.time)
+                        : attached?.[0]
+                          ? sessionTimeRange(attached[0]).startMin
+                          : null
+                    const isBulletSelected =
+                      selectedBulletId === b.id || (attached?.some((s) => s.id === selectedFocusId) ?? false)
                     return (
                       <li
                         key={b.id}
                         onPointerDown={(e) => beginPointerDrag(e, b)}
-                        className={`cal-detail-item ${b.status === 'done' ? 'done' : ''}`}
+                        onClick={(e) => {
+                          if ((e.target as HTMLElement).closest('button')) return
+                          if (b.type === 'event' && b.time) {
+                            jumpToCalendarTime(jumpMin, { bulletId: b.id, focusId: null })
+                          } else if (attached?.[0]) {
+                            jumpToCalendarTime(jumpMin, { bulletId: null, focusId: attached[0].id })
+                          } else {
+                            setSelectedBulletId(b.id)
+                            setSelectedFocusId(null)
+                          }
+                        }}
+                        className={`cal-detail-item ${b.status === 'done' ? 'done' : ''} ${isBulletSelected ? 'is-selected' : ''}`}
                         style={
                           attachedInfo && displayTopic
                             ? { borderLeft: `3px solid ${displayTopic.color}`, paddingLeft: 5 }
                             : undefined
                         }
-                        title="Arraste para outro dia ou horário no calendário para reagendar"
+                        title={
+                          b.type === 'event' && b.time
+                            ? `${timeLabel(b)} · Clique para ir até o bloco no calendário · Duplo clique para editar`
+                            : 'Clique para destacar · Duplo clique para editar · Arraste para reagendar'
+                        }
                       >
                         <button
                           type="button"
@@ -1336,7 +1727,6 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
                         >
                           {b.type === 'event' ? '○' : b.type === 'note' ? '–' : b.status === 'done' ? '×' : '•'}
                         </button>
-                        {b.type === 'event' && b.time && <span className="time">{timeLabel(b)}</span>}
                         <span className="text yt-title" style={{ flex: 1 }} onDoubleClick={() => setEditingId(b.id)}>
                           {b.signifier === 'priority' ? '★ ' : ''}
                           {renderWikiText(b.text)}
@@ -1390,7 +1780,7 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
                       {data.dayFocusBlocks.map((s) => {
                         const topic = s.topicId ? byId.get(s.topicId) : undefined
                         if (!topic) return null
-                        const { startHHMM, endHHMM } = sessionTimeRange(s)
+                        const { startMin, startHHMM, endHHMM } = sessionTimeRange(s)
                         const mins = Math.max(1, Math.round(s.durationSec / 60))
                         const label = s.label.trim() || topic.name
                         const isSel = selectedFocusId === s.id
@@ -1401,26 +1791,30 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
                               tabIndex={0}
                               className={`cal-focus-row ${isSel ? 'is-selected' : ''}`}
                               style={{ borderLeftColor: topic.color }}
-                              onClick={() => setSelectedFocusId((cur) => (cur === s.id ? null : s.id))}
+                              onClick={() => {
+                                const nextId = selectedFocusId === s.id ? null : s.id
+                                jumpToCalendarTime(nextId ? startMin : null, { bulletId: null, focusId: nextId })
+                              }}
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter' || e.key === ' ') {
                                   e.preventDefault()
-                                  setSelectedFocusId((cur) => (cur === s.id ? null : s.id))
+                                  const nextId = selectedFocusId === s.id ? null : s.id
+                                  jumpToCalendarTime(nextId ? startMin : null, { bulletId: null, focusId: nextId })
                                 }
                               }}
-                              title={`Sessão de foco: ${startHHMM}–${endHHMM} (${mins} min) · Clique para detalhes`}
+                              title={`Sessão de foco: ${startHHMM}–${endHHMM} (${mins} min) · Clique para ir até o bloco`}
                             >
-                              <span className="time">
-                                {startHHMM}–{endHHMM}
-                              </span>
                               <span className="text yt-title" style={{ flex: 1 }}>
                                 {label}
                               </span>
                               <span className="cal-focus-badge">{mins}m</span>
                               <TopicTag topic={topic} />
                             </div>
-                            {isSel && (s.rating || s.note) && (
+                            {isSel && (
                               <div className="cal-focus-note">
+                                <span className="time" style={{ marginRight: 6 }}>
+                                  ⏱ {startHHMM}–{endHHMM}
+                                </span>
                                 {s.rating && <strong style={{ marginRight: 6 }}>{FOCUS_RATING_LABEL[s.rating]}</strong>}
                                 {s.note && <span>{s.note}</span>}
                               </div>
@@ -1435,63 +1829,9 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
                 {(!data?.dayBullets || data.dayBullets.length === 0) &&
                   (!layers.focus || !data?.dayFocusBlocks || data.dayFocusBlocks.length === 0) && (
                     <p className="muted small" style={{ margin: '4px 0' }}>
-                      Dia livre. Adicione um evento ou tarefa abaixo.
+                      Dia livre. Clique em <strong>＋</strong> ou num horário vazio para criar.
                     </p>
                   )}
-
-                <form className="journal-composer" onSubmit={addQuick}>
-                  <div className="journal-comp-main">
-                    <button
-                      type="button"
-                      className="journal-type-btn"
-                      onClick={() => setNewType((t) => (t === 'event' ? 'task' : t === 'task' ? 'note' : 'event'))}
-                      title={`Tipo: ${newType === 'event' ? 'Evento (○)' : newType === 'task' ? 'Tarefa (•)' : 'Nota (–)'}`}
-                    >
-                      {newType === 'event' ? '○' : newType === 'task' ? '•' : '–'}
-                    </button>
-                    <input
-                      ref={quickInputRef}
-                      className="journal-comp-input"
-                      placeholder={`Adicionar em ${selected.slice(8, 10)}/${selected.slice(5, 7)}…`}
-                      value={newText}
-                      onChange={(e) => setNewText(e.target.value)}
-                    />
-                    {newText.trim() && (
-                      <button type="submit" className="journal-comp-send" title="Adicionar">
-                        ↵
-                      </button>
-                    )}
-                  </div>
-                  <div className="cal-comp-grid">
-                    {newType === 'event' && (
-                      <>
-                        <input
-                          type="time"
-                          value={newTime}
-                          onChange={(e) => setNewTime(e.target.value)}
-                          title="Início (opcional)"
-                        />
-                        <input
-                          type="time"
-                          value={newEndTime}
-                          disabled={!newTime}
-                          onChange={(e) => setNewEndTime(e.target.value)}
-                          title="Fim (opcional)"
-                        />
-                        <select
-                          value={newRepeat}
-                          onChange={(e) => setNewRepeat(e.target.value as RepeatMode)}
-                          title="Repetição automática do evento"
-                        >
-                          <option value="none">Não repete</option>
-                          <option value="weekly">Semanal (8x)</option>
-                          <option value="monthly">Mensal (6x)</option>
-                        </select>
-                      </>
-                    )}
-                    <TopicSelect value={activeTopicId} onChange={setTopicId} />
-                  </div>
-                </form>
               </>
             ) : (
               /* BuJo Monthly Log — Metas/Tarefas do mês sem data fixa */
@@ -1562,6 +1902,127 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
         )}
       </div>
 
+      {/* Modal flutuante de criação rápida (padrão Google Calendar) */}
+      {createOpen &&
+        createPortal(
+          <div
+            className="cal-modal-backdrop"
+            onClick={() => setCreateOpen(false)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setCreateOpen(false)
+            }}
+          >
+            <form
+              className="cal-create-modal"
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={addQuick}
+            >
+              <div className="row between">
+                <div className="focus-tabs" role="tablist">
+                  {(
+                    [
+                      { id: 'event', label: '○ Evento' },
+                      { id: 'task', label: '• Tarefa' },
+                      { id: 'note', label: '– Nota' },
+                    ] as const
+                  ).map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={newType === t.id}
+                      className={`focus-tab ${newType === t.id ? 'active' : ''}`}
+                      onClick={() => setNewType(t.id)}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  className="yt-mini-icon"
+                  onClick={() => setCreateOpen(false)}
+                  title="Fechar (Esc)"
+                >
+                  <IconClose size={14} />
+                </button>
+              </div>
+
+              <input
+                ref={quickInputRef}
+                autoFocus
+                className="cal-modal-title-input"
+                placeholder="Adicionar título"
+                value={newText}
+                onChange={(e) => setNewText(e.target.value)}
+              />
+
+              <div className="cal-modal-row">
+                <input
+                  type="date"
+                  value={newDate || selected}
+                  onChange={(e) => setNewDate(e.target.value)}
+                  title="Data"
+                />
+                {newType === 'event' && (
+                  <>
+                    <input
+                      type="time"
+                      value={newTime}
+                      onChange={(e) => setNewTime(e.target.value)}
+                      title="Início (opcional)"
+                    />
+                    <span className="muted small">–</span>
+                    <input
+                      type="time"
+                      value={newEndTime}
+                      disabled={!newTime}
+                      onChange={(e) => setNewEndTime(e.target.value)}
+                      title="Fim (opcional)"
+                    />
+                  </>
+                )}
+              </div>
+
+              {newType === 'event' && (
+                <div className="cal-modal-row">
+                  <input
+                    style={{ flex: 1 }}
+                    placeholder="Adicionar descrição ou local (opcional)…"
+                    value={newDesc}
+                    onChange={(e) => setNewDesc(e.target.value)}
+                  />
+                </div>
+              )}
+
+              <div className="cal-modal-row">
+                {newType === 'event' && (
+                  <select
+                    value={newRepeat}
+                    onChange={(e) => setNewRepeat(e.target.value as RepeatMode)}
+                    title="Repetição automática"
+                  >
+                    <option value="none">Não repete</option>
+                    <option value="weekly">Semanal (8x)</option>
+                    <option value="monthly">Mensal (6x)</option>
+                  </select>
+                )}
+                <TopicSelect value={activeTopicId} onChange={setTopicId} />
+              </div>
+
+              <div className="row tight" style={{ justifyContent: 'flex-end', marginTop: 4 }}>
+                <button type="button" className="ghost" onClick={() => setCreateOpen(false)}>
+                  Cancelar
+                </button>
+                <button type="submit" className="primary" disabled={!newText.trim()}>
+                  Salvar
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body,
+        )}
+
       {/* Fantasma visual que acompanha o cursor ao arrastar um item (portal no body para nunca cortar) */}
       {dragGhost &&
         createPortal(
@@ -1577,6 +2038,7 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
 function CalBulletEdit({ bullet, onDone }: { bullet: Bullet; onDone: () => void }) {
   const [type, setType] = useState<BulletType>(bullet.type)
   const [text, setText] = useState(bullet.text)
+  const [description, setDescription] = useState(bullet.description ?? '')
   const [date, setDate] = useState(bullet.date)
   const [time, setTime] = useState(bullet.time ?? '')
   const [endTime, setEndTime] = useState(bullet.endTime ?? '')
@@ -1588,6 +2050,7 @@ function CalBulletEdit({ bullet, onDone }: { bullet: Bullet; onDone: () => void 
     await db.bullets.update(bullet.id, {
       type,
       text: text.trim(),
+      description: description.trim() || undefined,
       date: date || bullet.date,
       topicId: topicId || undefined,
       time: type === 'event' && time ? time : undefined,
@@ -1615,6 +2078,14 @@ function CalBulletEdit({ bullet, onDone }: { bullet: Bullet; onDone: () => void 
         </button>
         <input autoFocus value={text} onChange={(e) => setText(e.target.value)} />
       </div>
+      {type === 'event' && (
+        <input
+          placeholder="Descrição ou local (opcional)…"
+          value={description}
+          onChange={(e) => setDescription(e.target.value)}
+          style={{ fontSize: 11, padding: '3px 6px' }}
+        />
+      )}
       <div className="row tight" style={{ flexWrap: 'wrap' }}>
         <input type="date" value={date} onChange={(e) => setDate(e.target.value)} style={{ width: 124, padding: '2px 5px', fontSize: 11 }} />
         {type === 'event' && (

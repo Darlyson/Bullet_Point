@@ -199,14 +199,24 @@ pub fn should_start_hidden() -> bool {
   started_minimized()
 }
 
+#[cfg(windows)]
+fn autostart_status_blocking() -> bool {
+  use std::os::windows::process::CommandExt;
+  const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+  std::process::Command::new("reg")
+    .args(["query", RUN_KEY, "/v", RUN_VALUE])
+    .creation_flags(CREATE_NO_WINDOW)
+    .output()
+    .is_ok_and(|o| o.status.success())
+}
+
 #[tauri::command]
-pub fn autostart_status() -> bool {
+pub async fn autostart_status() -> bool {
   #[cfg(windows)]
   {
-    std::process::Command::new("reg")
-      .args(["query", RUN_KEY, "/v", RUN_VALUE])
-      .output()
-      .is_ok_and(|o| o.status.success())
+    tauri::async_runtime::spawn_blocking(autostart_status_blocking)
+      .await
+      .unwrap_or(false)
   }
   #[cfg(not(windows))]
   {
@@ -215,25 +225,33 @@ pub fn autostart_status() -> bool {
 }
 
 #[tauri::command]
-pub fn set_autostart(enabled: bool) -> Result<bool, String> {
+pub async fn set_autostart(enabled: bool) -> Result<bool, String> {
   #[cfg(windows)]
   {
-    if enabled {
-      let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-      let cmd = format!("\"{}\" --minimized", exe.display());
-      let out = std::process::Command::new("reg")
-        .args(["add", RUN_KEY, "/v", RUN_VALUE, "/t", "REG_SZ", "/d", &cmd, "/f"])
-        .output()
-        .map_err(|e| e.to_string())?;
-      if !out.status.success() {
-        return Err("Não foi possível registrar a inicialização com o Windows.".into());
+    tauri::async_runtime::spawn_blocking(move || {
+      use std::os::windows::process::CommandExt;
+      const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+      if enabled {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let cmd = format!("\"{}\" --minimized", exe.display());
+        let out = std::process::Command::new("reg")
+          .args(["add", RUN_KEY, "/v", RUN_VALUE, "/t", "REG_SZ", "/d", &cmd, "/f"])
+          .creation_flags(CREATE_NO_WINDOW)
+          .output()
+          .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+          return Err("Não foi possível registrar a inicialização com o Windows.".into());
+        }
+      } else {
+        let _ = std::process::Command::new("reg")
+          .args(["delete", RUN_KEY, "/v", RUN_VALUE, "/f"])
+          .creation_flags(CREATE_NO_WINDOW)
+          .output();
       }
-    } else {
-      let _ = std::process::Command::new("reg")
-        .args(["delete", RUN_KEY, "/v", RUN_VALUE, "/f"])
-        .output();
-    }
-    Ok(autostart_status())
+      Ok(autostart_status_blocking())
+    })
+    .await
+    .map_err(|e| e.to_string())?
   }
   #[cfg(not(windows))]
   {

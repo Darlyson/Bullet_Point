@@ -335,7 +335,7 @@ export default function WorkspaceCanvas({ ws }: { ws: Workspace }) {
             containerPadding: [PAD_X, PAD_Y],
           }}
           dragConfig={{ enabled: !ws.locked, handle: '.win-header', cancel: '.no-drag' }}
-          resizeConfig={{ enabled: !ws.locked, handles: ['se', 'e', 's', 'w'] }}
+          resizeConfig={{ enabled: !ws.locked, handles: ['se', 'sw', 'e', 's', 'w'] }}
           compactor={ws.snap === 'auto' ? verticalCompactor : free.compactor}
           onLayoutChange={onLayoutChange}
           onDragStart={start}

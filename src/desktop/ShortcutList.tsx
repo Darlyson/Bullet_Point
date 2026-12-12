@@ -7,28 +7,37 @@ interface Info {
   ok: boolean
 }
 
+// Cache em memória para o menu `⋯` abrir instantaneamente sem re-consultar o Registro do Windows a cada clique
+let cachedShortcuts: Info[] | null = null
+let cachedAutostart: boolean | null = null
+
 /** Atalhos globais e inicialização com o Windows (definidos em src-tauri/src/desktop.rs). */
 export default function ShortcutList() {
-  const [list, setList] = useState<Info[]>([])
-  const [autostart, setAutostart] = useState(false)
+  const [list, setList] = useState<Info[]>(() => cachedShortcuts ?? [])
+  const [autostart, setAutostart] = useState<boolean>(() => cachedAutostart ?? false)
 
   useEffect(() => {
     if (!isDesktop()) return
+    if (cachedShortcuts !== null && cachedAutostart !== null) return
     void (async () => {
       const { invoke } = await import('@tauri-apps/api/core')
       const [shortcuts, auto] = await Promise.all([
         invoke<Info[]>('shortcut_status').catch(() => []),
         invoke<boolean>('autostart_status').catch(() => false),
       ])
+      cachedShortcuts = shortcuts
+      cachedAutostart = auto
       setList(shortcuts)
       setAutostart(auto)
     })()
   }, [])
 
   async function toggleAutostart(next: boolean) {
+    cachedAutostart = next
     setAutostart(next)
     const { invoke } = await import('@tauri-apps/api/core')
     const actual = await invoke<boolean>('set_autostart', { enabled: next }).catch(() => !next)
+    cachedAutostart = actual
     setAutostart(actual)
   }
 
