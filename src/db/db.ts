@@ -1,4 +1,5 @@
 import Dexie, { type EntityTable } from 'dexie'
+import type { RecurrenceRule } from '../lib/recurrence'
 
 /**
  * Modelo de dados.
@@ -78,8 +79,28 @@ export interface Bullet {
   createdAt: number
   /** Signifier do método BuJo: ★ (priority) ou ! (idea) */
   signifier?: BulletSignifier
-  /** Descrição / local opcional (exibida nos blocos do Calendário) */
+  /** Local / endereço do evento (ex.: Centro de Informática - UFPB) */
+  location?: string
+  /** Descrição detalhada do evento */
   description?: string
+  /** Link de videoconferência (ex.: Google Meet) */
+  meetLink?: string
+  /** Disponibilidade no calendário: true = Ocupado (padrão), false = Livre */
+  busy?: boolean
+  /** Notificação em minutos antes do evento (ex.: 10, 30, 60) */
+  reminderMin?: number
+  /** ID compartilhado entre ocorrências de uma mesma série recorrente */
+  seriesId?: string
+  /** Resumo legível da recorrência (ex.: "Semanal: Ter, Qua · até 16/03/2027") */
+  recurrenceLabel?: string
+  /** Regra estruturada da recorrência (para exibir e editar no modal) */
+  recurrenceRule?: RecurrenceRule
+  /** Convidados importados do Google Calendar */
+  attendees?: string[]
+  /** Data de término (YYYY-MM-DD) quando um evento cruza a meia-noite para o dia seguinte */
+  endDate?: string
+  /** Cor herdada opcional (ex.: cor do evento ou da agenda do Google Calendar) */
+  color?: string
   /** Subtarefas / passos internos de uma tarefa */
   subtasks?: BulletSubtask[]
   /** Data para a qual a tarefa foi agendada (<) ou migrada (>) */
@@ -93,6 +114,8 @@ export interface Bullet {
   updatedAt?: number
   /** Google Agenda: id do evento lá. */
   gcalId?: string
+  /** Google Agenda: id da agenda de origem (ex.: "primary" ou id de agenda secundária). */
+  gcalCalendarId?: string
   /** Google Agenda: mudou aqui e ainda não foi enviado (ver src/google/track.ts). */
   gcalDirty?: boolean
   /**

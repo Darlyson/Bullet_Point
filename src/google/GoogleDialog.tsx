@@ -1,6 +1,20 @@
 import { useEffect, useState } from 'react'
 import { useCloudStatus } from '../cloud/store'
-import { connectWithGoogle, disconnectAll, setSkippedLogin, since, syncAllNow, useGoogleStatus } from './store'
+import { TopicSelect } from '../components/topics'
+import {
+  connectWithGoogle,
+  disconnectAll,
+  getCalendarPrefs,
+  listGoogleCalendars,
+  setGoogleCalendarTopic,
+  setSkippedLogin,
+  since,
+  syncAllNow,
+  toggleGoogleCalendar,
+  useGoogleStatus,
+  type GCalendarInfo,
+  type GcalPrefs,
+} from './store'
 
 export function GoogleLogo({ size = 18 }: { size?: number }) {
   return (
@@ -35,12 +49,46 @@ export default function GoogleDialog({ onClose }: { onClose: () => void }) {
   const cloud = useCloudStatus()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [calendars, setCalendars] = useState<GCalendarInfo[]>([])
+  const [calsLoading, setCalsLoading] = useState(false)
+  const [calsError, setCalsError] = useState('')
+  const [calPrefs, setCalPrefs] = useState<GcalPrefs>(() => getCalendarPrefs())
   const [, tick] = useState(0)
 
   useEffect(() => {
     const t = setInterval(() => tick((n) => n + 1), 30_000)
     return () => clearInterval(t)
   }, [])
+
+  useEffect(() => {
+    if (!google.connected) return
+    let cancelled = false
+    setCalsLoading(true)
+    setCalsError('')
+    void listGoogleCalendars()
+      .then((list) => {
+        if (!cancelled) setCalendars(list)
+      })
+      .catch((err) => {
+        if (!cancelled) setCalsError(err instanceof Error ? err.message : String(err))
+      })
+      .finally(() => {
+        if (!cancelled) setCalsLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [google.connected])
+
+  async function onToggleCal(calId: string, enabled: boolean) {
+    const next = await toggleGoogleCalendar(calId, enabled)
+    setCalPrefs(next)
+  }
+
+  async function onChangeCalTopic(calId: string, topicId: string) {
+    const next = await setGoogleCalendarTopic(calId, topicId)
+    setCalPrefs(next)
+  }
 
   const isConnected = google.connected || cloud.connected
   const isSyncing = google.syncing || cloud.syncing
@@ -99,6 +147,84 @@ export default function GoogleDialog({ onClose }: { onClose: () => void }) {
               Seus eventos (○) do diário e seus dados (hábitos, notas, tópicos, foco e espaços de trabalho) estão
               vinculados à sua conta Google.
             </p>
+
+            {google.connected && (
+              <div className="gcal-cals-box">
+                <div className="row between">
+                  <strong className="small">Agendas do Google sincronizadas</strong>
+                  <small className="muted">{calPrefs.enabledIds.length} ativa(s)</small>
+                </div>
+                {calsLoading ? (
+                  <p className="muted small" style={{ margin: '4px 0' }}>
+                    Carregando suas agendas…
+                  </p>
+                ) : calsError ? (
+                  calsError.toLowerCase().includes('insufficient') || calsError.toLowerCase().includes('scope') ? (
+                    <div className="stack" style={{ gap: 6, margin: '4px 0' }}>
+                      <p className="muted small" style={{ margin: 0 }}>
+                        Sua conexão anterior só autorizou a agenda principal. Reconecte 1 vez para listar também suas
+                        outras agendas (Faculdade, Dia-a-Dia, etc.).
+                      </p>
+                      <button
+                        type="button"
+                        className="chip active"
+                        disabled={busy}
+                        onClick={() => void handleGoogleLogin()}
+                      >
+                        ↻ Reconectar para listar agendas
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="error small" style={{ margin: '4px 0' }}>
+                      {calsError}
+                    </p>
+                  )
+                ) : calendars.length > 0 ? (
+                  <ul className="plain gcal-cals-list">
+                    {calendars.map((c) => {
+                      const checked = calPrefs.enabledIds.includes(c.id)
+                      const readOnly = c.accessRole !== 'owner' && c.accessRole !== 'writer'
+                      return (
+                        <li key={c.id} className="gcal-cal-row">
+                          <label className="row tight" style={{ flex: 1, minWidth: 0, cursor: 'pointer' }}>
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => void onToggleCal(c.id, e.target.checked)}
+                            />
+                            <span
+                              className="dot"
+                              style={{ background: c.backgroundColor || 'var(--accent)', flexShrink: 0 }}
+                            />
+                            <span className="yt-title" title={c.summary}>
+                              {c.summary}
+                            </span>
+                            {c.primary && <span className="chip yt-cat-pill">Principal</span>}
+                            {readOnly && (
+                              <span className="muted" style={{ fontSize: 10 }}>
+                                (leitura)
+                              </span>
+                            )}
+                          </label>
+                          {checked && (
+                            <div style={{ flexShrink: 0, width: 118 }}>
+                              <TopicSelect
+                                value={calPrefs.topicByCal[c.id] ?? ''}
+                                onChange={(v) => void onChangeCalTopic(c.id, v)}
+                              />
+                            </div>
+                          )}
+                        </li>
+                      )
+                    })}
+                  </ul>
+                ) : (
+                  <p className="muted small" style={{ margin: '4px 0' }}>
+                    Nenhuma agenda extra encontrada.
+                  </p>
+                )}
+              </div>
+            )}
 
             {(google.error || cloud.error) && (
               <p className="error">⚠ {google.error || cloud.error}</p>

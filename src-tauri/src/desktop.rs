@@ -6,13 +6,14 @@
 //! `bp://focus-toggle`) e devolve o estado do foco por `set_focus_status`,
 //! que atualiza o menu e a dica do ícone.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::{collections::HashMap, fs, path::PathBuf, sync::Mutex};
 use tauri::{
   App, AppHandle, Emitter, Manager, Window, WindowEvent, Wry,
   menu::{Menu, MenuItem, PredefinedMenuItem},
   tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent},
 };
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 const APP_NAME: &str = if cfg!(debug_assertions) { "Bullet Point — TESTE" } else { "Bullet Point" };
 
@@ -23,30 +24,80 @@ enum Action {
   FocusToggle,
 }
 
-/// Atalhos globais. Ctrl+Alt+letra: não briga com o AltGr do teclado ABNT2
+/// Atalhos globais padrão. Ctrl+Alt+letra: não briga com o AltGr do teclado ABNT2
 /// (AltGr = Ctrl+Alt), que não usa B, N nem F.
-const SHORTCUTS: [(Action, Code, &str, &str); 3] = [
-  (Action::ToggleWindow, Code::KeyB, "Ctrl+Alt+B", "Mostrar / esconder o app"),
-  (Action::QuickAdd, Code::KeyN, "Ctrl+Alt+N", "Anotação rápida no diário de hoje"),
-  (Action::FocusToggle, Code::KeyF, "Ctrl+Alt+F", "Iniciar / pausar o foco"),
+const DEFAULT_SHORTCUTS: [(&str, Action, &str, &str); 3] = [
+  ("toggle", Action::ToggleWindow, "Ctrl+Alt+B", "Mostrar / esconder o app"),
+  ("quickAdd", Action::QuickAdd, "Ctrl+Alt+N", "Anotação rápida no diário de hoje"),
+  ("focusToggle", Action::FocusToggle, "Ctrl+Alt+F", "Iniciar / pausar o foco"),
 ];
 
-fn shortcut(code: Code) -> Shortcut {
-  Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), code)
+#[derive(Clone)]
+struct ActiveBinding {
+  id: &'static str,
+  action: Action,
+  label: &'static str,
+  keys: String,
+  shortcut: Option<Shortcut>,
+  ok: bool,
 }
 
 #[derive(Clone, Serialize)]
 pub struct ShortcutInfo {
+  id: String,
   keys: String,
   action: String,
   /// false: outro programa (ou o app instalado, na versão de teste) já usa essa combinação.
   ok: bool,
 }
 
+#[derive(Default, Serialize, Deserialize)]
+struct SavedShortcuts {
+  bindings: HashMap<String, String>,
+}
+
 struct DesktopState {
   tray: TrayIcon<Wry>,
   focus_item: MenuItem<Wry>,
-  shortcuts: Vec<ShortcutInfo>,
+  bindings: Mutex<Vec<ActiveBinding>>,
+}
+
+fn shortcuts_file(app: &AppHandle) -> Option<PathBuf> {
+  let dir = app.path().app_config_dir().ok()?;
+  let _ = fs::create_dir_all(&dir);
+  Some(dir.join("shortcuts.json"))
+}
+
+fn load_saved_shortcuts(app: &AppHandle) -> HashMap<String, String> {
+  let Some(path) = shortcuts_file(app) else { return HashMap::new() };
+  fs::read_to_string(path)
+    .ok()
+    .and_then(|s| serde_json::from_str::<SavedShortcuts>(&s).ok())
+    .map(|d| d.bindings)
+    .unwrap_or_default()
+}
+
+fn save_shortcuts(app: &AppHandle, bindings: &[ActiveBinding]) {
+  let Some(path) = shortcuts_file(app) else { return };
+  let map: HashMap<String, String> = bindings
+    .iter()
+    .map(|b| (b.id.to_string(), b.keys.clone()))
+    .collect();
+  if let Ok(json) = serde_json::to_string_pretty(&SavedShortcuts { bindings: map }) {
+    let _ = fs::write(path, json);
+  }
+}
+
+fn to_info(bindings: &[ActiveBinding]) -> Vec<ShortcutInfo> {
+  bindings
+    .iter()
+    .map(|b| ShortcutInfo {
+      id: b.id.to_string(),
+      keys: b.keys.clone(),
+      action: b.label.to_string(),
+      ok: b.ok,
+    })
+    .collect()
 }
 
 pub fn setup(app: &mut App) -> tauri::Result<()> {
@@ -90,27 +141,45 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
         if event.state() != ShortcutState::Pressed {
           return;
         }
-        if let Some((action, ..)) = SHORTCUTS.iter().find(|(_, code, ..)| shortcut(*code) == *pressed) {
-          run(app, *action);
+        let action = {
+          let state = app.state::<DesktopState>();
+          let guard = state.bindings.lock().ok();
+          guard.and_then(|list| {
+            list.iter().find(|b| b.shortcut == Some(*pressed)).map(|b| b.action)
+          })
+        };
+        if let Some(a) = action {
+          run(app, a);
         }
       })
       .build(),
   )?;
-  let shortcuts = SHORTCUTS
+
+  let saved = load_saved_shortcuts(handle);
+  let bindings: Vec<ActiveBinding> = DEFAULT_SHORTCUTS
     .iter()
-    .map(|(_, code, keys, action)| {
-      let ok = match handle.global_shortcut().register(shortcut(*code)) {
-        Ok(()) => true,
-        Err(e) => {
-          log::warn!("atalho {keys} não registrado: {e}");
-          false
-        }
+    .map(|(id, action, default_keys, label)| {
+      let keys = saved
+        .get(*id)
+        .filter(|k| !k.trim().is_empty())
+        .cloned()
+        .unwrap_or_else(|| (*default_keys).to_string());
+      let parsed = keys.parse::<Shortcut>().ok();
+      let ok = match parsed {
+        Some(sc) => match handle.global_shortcut().register(sc) {
+          Ok(()) => true,
+          Err(e) => {
+            log::warn!("atalho {keys} não registrado: {e}");
+            false
+          }
+        },
+        None => false,
       };
-      ShortcutInfo { keys: keys.to_string(), action: action.to_string(), ok }
+      ActiveBinding { id, action: *action, label, keys, shortcut: if ok { parsed } else { None }, ok }
     })
     .collect();
 
-  app.manage(DesktopState { tray, focus_item, shortcuts });
+  app.manage(DesktopState { tray, focus_item, bindings: Mutex::new(bindings) });
   Ok(())
 }
 
@@ -183,7 +252,84 @@ pub async fn set_focus_status(app: AppHandle, menu_text: String, tooltip: String
 /// Lista dos atalhos globais e se cada um foi registrado.
 #[tauri::command]
 pub fn shortcut_status(app: AppHandle) -> Vec<ShortcutInfo> {
-  app.state::<DesktopState>().shortcuts.clone()
+  let state = app.state::<DesktopState>();
+  state
+    .bindings
+    .lock()
+    .map(|list| to_info(&list))
+    .unwrap_or_default()
+}
+
+/// Altera a combinação de teclas de um atalho global e salva em disco.
+#[tauri::command]
+pub fn set_shortcut(app: AppHandle, id: String, keys: String) -> Result<Vec<ShortcutInfo>, String> {
+  let trimmed = keys.trim().to_string();
+  let next_sc = trimmed
+    .parse::<Shortcut>()
+    .map_err(|_| format!("Combinação inválida: {trimmed}"))?;
+
+  let state = app.state::<DesktopState>();
+  let mut list = state.bindings.lock().map_err(|_| "Estado interno indisponível.".to_string())?;
+
+  if list.iter().any(|b| b.id != id && b.shortcut == Some(next_sc)) {
+    return Err("Essa combinação já está em uso em outro atalho do Bullet Point.".into());
+  }
+  let Some(idx) = list.iter().position(|b| b.id == id) else {
+    return Err("Atalho não encontrado.".into());
+  };
+
+  let prev_sc = list[idx].shortcut;
+  if prev_sc == Some(next_sc) {
+    return Ok(to_info(&list));
+  }
+
+  if let Some(old) = prev_sc {
+    let _ = app.global_shortcut().unregister(old);
+  }
+  match app.global_shortcut().register(next_sc) {
+    Ok(()) => {
+      list[idx].keys = trimmed;
+      list[idx].shortcut = Some(next_sc);
+      list[idx].ok = true;
+      save_shortcuts(&app, &list);
+      Ok(to_info(&list))
+    }
+    Err(e) => {
+      // Restaura o anterior se o novo estiver ocupado por outro programa
+      if let Some(old) = prev_sc {
+        let _ = app.global_shortcut().register(old);
+      }
+      Err(format!("Não foi possível registrar {trimmed} (pode estar em uso por outro programa): {e}"))
+    }
+  }
+}
+
+/// Restaura todos os atalhos globais para os valores padrão.
+#[tauri::command]
+pub fn reset_shortcuts(app: AppHandle) -> Result<Vec<ShortcutInfo>, String> {
+  let state = app.state::<DesktopState>();
+  let mut list = state.bindings.lock().map_err(|_| "Estado interno indisponível.".to_string())?;
+
+  for b in list.iter_mut() {
+    if let Some(old) = b.shortcut.take() {
+      let _ = app.global_shortcut().unregister(old);
+    }
+  }
+
+  for (idx, (_, _, default_keys, _)) in DEFAULT_SHORTCUTS.iter().enumerate() {
+    if let Some(b) = list.get_mut(idx) {
+      let parsed = default_keys.parse::<Shortcut>().ok();
+      let ok = parsed.is_some_and(|sc| app.global_shortcut().register(sc).is_ok());
+      b.keys = (*default_keys).to_string();
+      b.shortcut = if ok { parsed } else { None };
+      b.ok = ok;
+    }
+  }
+
+  if let Some(path) = shortcuts_file(&app) {
+    let _ = fs::remove_file(path);
+  }
+  Ok(to_info(&list))
 }
 
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";

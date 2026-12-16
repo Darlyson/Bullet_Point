@@ -71,6 +71,7 @@ export default function WorkspaceCanvas({ ws }: { ws: Workspace }) {
   const [interacting, setInteracting] = useState(false)
   const [maxId, setMaxId] = useState<string | null>(null)
   const [resizingApp, setResizingApp] = useState(false)
+  const [optimisticLayout, setOptimisticLayout] = useState<{ base: GridItem[]; next: GridItem[] } | null>(null)
 
   // Layout salvo com janelas sobrepostas? Arruma ao abrir.
   useEffect(() => {
@@ -185,7 +186,9 @@ export default function WorkspaceCanvas({ ws }: { ws: Workspace }) {
     [winById, measureYouTubeChromeH, colWidth, rowHeight],
   )
 
-  const layoutWithMaxH = useMemo(() => clampWindowMaxSize(ws.layout), [ws.layout])
+  // Usa o layout otimista enquanto o Dexie ainda está gravando (elimina o flicker ao soltar resize/drag).
+  const activeLayout = optimisticLayout && optimisticLayout.base === ws.layout ? optimisticLayout.next : ws.layout
+  const layoutWithMaxH = useMemo(() => clampWindowMaxSize(activeLayout), [activeLayout])
   const maxBottom = useMemo(() => layoutWithMaxH.reduce((m, l) => Math.max(m, l.y + l.h), 0), [layoutWithMaxH])
   const needsScroll = maxBottom > GRID_ROWS
 
@@ -195,6 +198,7 @@ export default function WorkspaceCanvas({ ws }: { ws: Workspace }) {
         layout.map(({ i, x, y, w, h, minW, minH }) => ({ i, x, y, w, h, minW, minH })),
       )
       if (JSON.stringify(next) !== JSON.stringify(ws.layout)) {
+        setOptimisticLayout({ base: ws.layout, next })
         void db.workspaces.update(ws.id, { layout: next })
       }
     },
@@ -298,6 +302,11 @@ export default function WorkspaceCanvas({ ws }: { ws: Workspace }) {
     }
   }
 
+  const handleDragStop = (layout: Layout) => {
+    stop()
+    onLayoutChange(layout)
+  }
+
   const handleResizeStop = (
     layout: Layout,
     oldItem: LayoutItem | null,
@@ -339,7 +348,7 @@ export default function WorkspaceCanvas({ ws }: { ws: Workspace }) {
           compactor={ws.snap === 'auto' ? verticalCompactor : free.compactor}
           onLayoutChange={onLayoutChange}
           onDragStart={start}
-          onDragStop={stop}
+          onDragStop={handleDragStop}
           onResizeStart={start}
           onResize={handleResize}
           onResizeStop={handleResizeStop}

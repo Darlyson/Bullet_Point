@@ -280,7 +280,7 @@ export function redirectGoogleOAuthWeb() {
   const params = new URLSearchParams({
     provider: 'google',
     redirect_to: window.location.origin,
-    scopes: 'https://www.googleapis.com/auth/calendar.events',
+    scopes: 'https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly',
     access_type: 'offline',
     prompt: 'consent',
   })

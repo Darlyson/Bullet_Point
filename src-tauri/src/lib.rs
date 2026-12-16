@@ -30,6 +30,8 @@ pub fn run() {
       .invoke_handler(tauri::generate_handler![
         desktop::set_focus_status,
         desktop::shortcut_status,
+        desktop::set_shortcut,
+        desktop::reset_shortcuts,
         desktop::should_start_hidden,
         desktop::autostart_status,
         desktop::set_autostart,

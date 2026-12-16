@@ -21,6 +21,7 @@ import {
 import { migrateBullet, undoMigrateBullet } from '../lib/actions'
 import { useFocus } from '../focus/FocusContext'
 import { TopicSelect, TopicTag, useTopics } from '../components/topics'
+import { GoogleLogo } from '../google/GoogleDialog'
 import { inTopic, useTopicFilter } from '../topics/context'
 import { IconClose, IconPlay } from './YouTubeIcons'
 import type { WindowProps } from './types'
@@ -814,8 +815,8 @@ export default function JournalWindow({ win, setConfig }: WindowProps) {
                       </button>
                     )}
                     {b.gcalId && (
-                      <span className="gcal" title="Também está no Google Agenda">
-                        G
+                      <span className="gcal-logo" title="Sincronizado com o Google Agenda">
+                        <GoogleLogo size={12} />
                       </span>
                     )}
                     <TopicTag topic={b.topicId ? byId.get(b.topicId) : undefined} />

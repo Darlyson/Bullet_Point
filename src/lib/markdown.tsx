@@ -5,14 +5,15 @@ export const CHECK_RE = /^(\s*-\s*\[)([ xX])(\]\s*)(.*)$/
 interface RenderOptions {
   onToggleCheck: (lineIndex: number) => void
   onSendToToday: (text: string) => void
+  onFocusItem?: (text: string) => void
   onOpenWikiLink: (title: string) => void
   onOpenExternal: (url: string) => void
 }
 
-/** Renderiza formatação inline segura (React nodes, sem innerHTML): **negrito**, *itálico*, `código`, [[Link]] e URLs. */
+/** Renderiza formatação inline segura (React nodes, sem innerHTML): **negrito**, *itálico*, <u>sublinhado</u>, `código`, [[Link]] e URLs. */
 function renderInline(text: string, opts: RenderOptions): ReactNode[] {
   const tokens: ReactNode[] = []
-  const re = /(\[\[([^\]]+)\]\])|(\*\*([^*]+)\*\*)|(\*([^*]+)\*)|(`([^`]+)`)|(https?:\/\/[^\s)]+)/g
+  const re = /(\[\[([^\]]+)\]\])|(\*\*([^*]+)\*\*)|(\*([^*]+)\*)|(<u>([^<]+)<\/u>)|(`([^`]+)`)|(https?:\/\/[^\s)]+)/g
   let last = 0
   let key = 0
   let m: RegExpExecArray | null
@@ -37,13 +38,15 @@ function renderInline(text: string, opts: RenderOptions): ReactNode[] {
     } else if (m[6]) {
       tokens.push(<em key={key++}>{m[6]}</em>)
     } else if (m[8]) {
+      tokens.push(<u key={key++}>{m[8]}</u>)
+    } else if (m[10]) {
       tokens.push(
         <code key={key++} className="md-code">
-          {m[8]}
+          {m[10]}
         </code>,
       )
-    } else if (m[9]) {
-      const url = m[9]
+    } else if (m[11]) {
+      const url = m[11]
       tokens.push(
         <button
           key={key++}
@@ -72,7 +75,7 @@ export function renderSnippet(content: string): ReactNode {
   if (!first) return 'Sem conteúdo'
 
   const tokens: ReactNode[] = []
-  const re = /(\[\[([^\]]+)\]\])|(\*\*([^*]+)\*\*)|(\*([^*]+)\*)|(`([^`]+)`)/g
+  const re = /(\[\[([^\]]+)\]\])|(\*\*([^*]+)\*\*)|(\*([^*]+)\*)|(<u>([^<]+)<\/u>)|(`([^`]+)`)/g
   let last = 0
   let key = 0
   let m: RegExpExecArray | null
@@ -81,7 +84,8 @@ export function renderSnippet(content: string): ReactNode {
     if (m[2]) tokens.push(<span key={key++} className="md-snippet-link">{m[2]}</span>)
     else if (m[4]) tokens.push(<strong key={key++}>{m[4]}</strong>)
     else if (m[6]) tokens.push(<em key={key++}>{m[6]}</em>)
-    else if (m[8]) tokens.push(<code key={key++} className="md-code">{m[8]}</code>)
+    else if (m[8]) tokens.push(<u key={key++}>{m[8]}</u>)
+    else if (m[10]) tokens.push(<code key={key++} className="md-code">{m[10]}</code>)
     last = m.index + m[0].length
   }
   if (last < first.length) tokens.push(first.slice(last))
@@ -107,14 +111,26 @@ export function renderMarkdown(content: string, opts: RenderOptions): ReactNode 
                 <span>{renderInline(itemText || '(sem texto)', opts)}</span>
               </label>
               {!checked && itemText.trim() && (
-                <button
-                  type="button"
-                  className="chip yt-cat-pill md-send-today"
-                  title="Enviar esta tarefa para o Diário de hoje"
-                  onClick={() => opts.onSendToToday(itemText.trim())}
-                >
-                  → Hoje
-                </button>
+                <span className="row tight">
+                  {opts.onFocusItem && (
+                    <button
+                      type="button"
+                      className="chip yt-cat-pill md-send-today"
+                      title="Iniciar Foco com este item"
+                      onClick={() => opts.onFocusItem?.(itemText.trim())}
+                    >
+                      ▶
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="chip yt-cat-pill md-send-today"
+                    title="Enviar esta tarefa para o Diário de hoje"
+                    onClick={() => opts.onSendToToday(itemText.trim())}
+                  >
+                    → Hoje
+                  </button>
+                </span>
               )}
             </div>
           )

@@ -24,7 +24,7 @@ use tokio::{
 const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const REVOKE_URL: &str = "https://oauth2.googleapis.com/revoke";
-const SCOPE: &str = "openid email profile https://www.googleapis.com/auth/calendar.events";
+const SCOPE: &str = "openid email profile https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly";
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 const KEYRING_SERVICE: &str =
@@ -289,7 +289,7 @@ pub async fn google_connect(
       &[
         ("provider", "google"),
         ("redirect_to", redirect.as_str()),
-        ("scopes", "https://www.googleapis.com/auth/calendar.events"),
+        ("scopes", "https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly"),
         ("access_type", "offline"),
         ("prompt", "consent"),
       ],

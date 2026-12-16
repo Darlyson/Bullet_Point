@@ -8,6 +8,24 @@ Formato: a mudança mais recente fica no topo. Cada item diz o que mudou **para 
 
 (nada ainda)
 
+## 0.1.14 (2026-12-16)
+
+### Novo
+- **📅 Calendário — Recorrência completa estilo Google Calendar**: dropdown com presets (*Todos os dias*, *Semanal*, *Mensal*, *Anual*, *Seg a Sex*) + modal **Recorrência personalizada** (intervalo, dias da semana `D S T Q Q S S`, terminar em *Nunca / Em data / Após N ocorrências*), vinculação em série (`seriesId`) inclusive para eventos vindos do Google Calendar com detecção automática na edição, e diálogo **Editar / Excluir evento recorrente** (*Este evento*, *Este e os eventos seguintes*, *Todos os eventos*).
+- **📅 Calendário — Multi-agendas do Google Calendar**: sincronize agendas secundárias (ex.: Faculdade, Trabalho, Dia-a-Dia), escolha qual tópico vincular a cada agenda, herde automaticamente as cores, eventos que cruzam a meia-noite (`endDate`), local, descrição, link do Meet, convidados, disponibilidade e lembretes, com ícone global colorido do Google.
+- **📅 Calendário — Interações estilo Google Calendar**: 1 clique mostra popover simplificado (com endereço clicável que abre no **Google Maps** e link de videoconferência/Meet no navegador), 2 cliques abre o modal de edição completo, duplo clique em horário vazio cria evento, arraste com passos de **10 em 10 minutos** (inclusive cruzando dias) e redimensionamento da duração arrastando a borda inferior do bloco (`ns-resize`).
+- **✎ Notas & 📅 Calendário — Editor visual unificado (WYSIWYG)**: formatação visual sem símbolos Markdown (`**` / `#`) compartilhada entre **Notas** e a **Descrição** do Calendário, com **Tamanho (`Normal` / `Médio` / `Grande`)**, **Negrito**, **Itálico**, **Sublinhado (`Ctrl+U`)**, **Código**, **Listas**, **Checklists**, **Seletor de Emojis (`☺`)**, **Remover formatação (`Tₓ`)**, destaque de botões ativos em tempo real e alternador opcional `MD`.
+- **🎨 Paleta global unificada**: todas as 11 cores oficiais do Google Calendar incorporadas à paleta global do app (19 cores com nomes em português em Tópicos e no bloco de cores do Calendário, destacando a cor atual do evento).
+- **🗑 Lixeira + ↩ Desfazer (`Ctrl+Z`) / ↪ Refazer (`Ctrl+Y`) globais**: qualquer tarefa, evento, nota ou hábito excluído vai para `⋯ → 🗑 Lixeira` (guardado por 30 dias com restauração em 1 clique); `Ctrl+Z` e `Ctrl+Y` desfazem/refazem ações individuais ou em lote (séries recorrentes) com toast de confirmação.
+- **🔍 Busca global (`Ctrl+K`)**: encontre e abra Notas, Tarefas, Eventos, Hábitos e Tópicos de qualquer tela.
+- **⌨ Atalhos globais configuráveis**: grave novas combinações direto em `⋯ → Atalhos globais` com botão *Restaurar padrão*.
+- **⏱ Foco → • Diário & ✎ Notas → ⏱ Foco**: opção para marcar a tarefa como concluída direto no check-in pós-foco e botão `▶` nos checklists das Notas para iniciar o foco em 1 clique.
+
+### Melhorado / Corrigido
+- **Zero "piscar" ao soltar resize/drag**: layout otimista na grade de janelas (`WorkspaceCanvas`) e no redimensionamento de eventos elimina o retorno breve ao tamanho anterior enquanto o banco local grava.
+- **Timeout da sincronização do Google Agenda** aumentado de 8s para 20s, evitando falhas em conexões mais lentas ou com várias agendas.
+- **Notificações no modal do Calendário** com padrão `🔕 Não notificar` (e opções de `5 min` até `1 dia`).
+
 ## 0.1.13 (2026-12-11)
 
 ### Novo

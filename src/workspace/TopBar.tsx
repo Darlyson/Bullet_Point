@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { db, type WindowKind, type Workspace } from '../db/db'
 import {
   addWindow,
@@ -23,6 +23,9 @@ import GoogleDialog, { GoogleLogo } from '../google/GoogleDialog'
 import { since, useGoogleStatus } from '../google/store'
 import { useCloudStatus } from '../cloud/store'
 import { TopicSelect, useTopics } from '../components/topics'
+import CommandPalette from '../components/CommandPalette'
+import TrashDialog from '../components/TrashDialog'
+import { redo, undo, useHistoryState, useTrash } from '../lib/history'
 import { useTopicFilter } from '../topics/context'
 
 interface Props {
@@ -34,6 +37,10 @@ interface Props {
 export default function TopBar({ workspaces, active, onSelect }: Props) {
   const [menu, setMenu] = useState<'add' | 'presets' | 'data' | null>(null)
   const [googleOpen, setGoogleOpen] = useState(false)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [trashOpen, setTrashOpen] = useState(false)
+  const trashItems = useTrash()
+  const history = useHistoryState()
   const google = useGoogleStatus()
   const cloud = useCloudStatus()
   const updater = useUpdater()
@@ -47,6 +54,17 @@ export default function TopBar({ workspaces, active, onSelect }: Props) {
   const syncConnected = google.connected || cloud.connected
   const syncBusy = google.syncing || cloud.syncing
   const lastSync = Math.max(google.lastSync ?? 0, cloud.lastSync ?? 0) || undefined
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setPaletteOpen((v) => !v)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
   const syncError = google.error || cloud.error
 
   async function newWorkspace() {
@@ -144,6 +162,14 @@ export default function TopBar({ workspaces, active, onSelect }: Props) {
             ⏱ {formatDuration(remaining ?? elapsed)}
           </div>
         )}
+
+        <button
+          className="chip"
+          onClick={() => setPaletteOpen(true)}
+          title="Busca global em Notas, Tarefas, Eventos, Hábitos e Tópicos (Ctrl+K)"
+        >
+          🔍 <span className="muted" style={{ fontSize: 10, marginLeft: 2 }}>Ctrl+K</span>
+        </button>
 
         <div className="menu-wrap">
           <button className="primary" onClick={() => setMenu(menu === 'add' ? null : 'add')}>
@@ -316,6 +342,50 @@ export default function TopBar({ workspaces, active, onSelect }: Props) {
                   </small>
                 </span>
               </button>
+              <button
+                disabled={!history.canUndo}
+                onClick={() => {
+                  setMenu(null)
+                  void undo()
+                }}
+              >
+                <span className="win-icon">↩</span>
+                <span>
+                  <strong>Desfazer (Ctrl+Z)</strong>
+                  <small>{history.canUndo ? history.undoLabel : 'Nada para desfazer'}</small>
+                </span>
+              </button>
+              <button
+                disabled={!history.canRedo}
+                onClick={() => {
+                  setMenu(null)
+                  void redo()
+                }}
+              >
+                <span className="win-icon">↪</span>
+                <span>
+                  <strong>Refazer (Ctrl+Y)</strong>
+                  <small>{history.canRedo ? history.redoLabel : 'Nada para refazer'}</small>
+                </span>
+              </button>
+              <button
+                onClick={() => {
+                  setTrashOpen(true)
+                  setMenu(null)
+                }}
+              >
+                <span className="win-icon">🗑</span>
+                <span>
+                  <strong>
+                    Lixeira {trashItems.length > 0 ? `(${trashItems.length})` : ''}
+                  </strong>
+                  <small>
+                    {trashItems.length > 0
+                      ? `${trashItems.length} item(ns) para recuperar`
+                      : 'Recuperar tarefas, eventos, notas e hábitos'}
+                  </small>
+                </span>
+              </button>
               <button onClick={doExport}>
                 <span className="win-icon">⤓</span>
                 <span>
@@ -397,6 +467,8 @@ export default function TopBar({ workspaces, active, onSelect }: Props) {
         <WindowControls />
       </nav>
       {googleOpen && <GoogleDialog onClose={() => setGoogleOpen(false)} />}
+      {trashOpen && <TrashDialog onClose={() => setTrashOpen(false)} />}
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
     </>
   )
 }

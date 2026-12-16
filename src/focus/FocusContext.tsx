@@ -55,7 +55,7 @@ const INITIAL: FocusState = {
   dailyGoalMin: 120,
   topicId: '',
   taskId: '',
-  completeTaskOnFinish: true,
+  completeTaskOnFinish: false,
   label: '',
   youtubeUrl: '',
 }
@@ -80,6 +80,8 @@ interface FocusApi {
   remaining: number | null
   /** ID da última sessão concluída aguardando check-in opcional */
   lastFinishedId: string | null
+  /** Tarefa vinculada (ainda aberta) da última sessão concluída para oferecer conclusão no check-in */
+  lastFinishedTask: { id: string; text: string } | null
   update: (patch: Partial<FocusState>) => void
   start: () => void
   pause: () => void
@@ -88,7 +90,7 @@ interface FocusApi {
   extend: (minutes: number) => void
   resetCycle: () => void
   dismissCheckin: () => void
-  saveCheckin: (id: string, rating: FocusRating, note?: string) => Promise<void>
+  saveCheckin: (id: string, rating: FocusRating, note?: string, completeTaskId?: string) => Promise<void>
   addManualSession: (input: ManualSessionInput) => Promise<void>
 }
 
@@ -130,6 +132,7 @@ export function FocusProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<FocusState>(load)
   const [now, setNow] = useState(() => Date.now())
   const [lastFinishedId, setLastFinishedId] = useState<string | null>(null)
+  const [lastFinishedTask, setLastFinishedTask] = useState<{ id: string; text: string } | null>(null)
   const finishing = useRef(false)
 
   useEffect(() => {
@@ -265,6 +268,16 @@ export function FocusProvider({ children }: { children: ReactNode }) {
         }
         if (s.taskId && s.completeTaskOnFinish) {
           await db.bullets.update(s.taskId, { status: 'done' })
+          setLastFinishedTask(null)
+        } else if (s.taskId && total >= 60) {
+          const b = await db.bullets.get(s.taskId)
+          if (b && b.status === 'open') {
+            setLastFinishedTask({ id: b.id, text: b.text })
+          } else {
+            setLastFinishedTask(null)
+          }
+        } else {
+          setLastFinishedTask(null)
         }
 
         // No modo Pomodoro: avança o ciclo e prepara pausa curta ou longa
@@ -300,15 +313,26 @@ export function FocusProvider({ children }: { children: ReactNode }) {
     [],
   )
   const resetCycle = useCallback(() => setState((s) => ({ ...s, cycleCount: 0 })), [])
-  const dismissCheckin = useCallback(() => setLastFinishedId(null), [])
-
-  const saveCheckin = useCallback(async (id: string, rating: FocusRating, note?: string) => {
-    await db.focusSessions.update(id, {
-      rating,
-      note: note?.trim() || undefined,
-    })
+  const dismissCheckin = useCallback(() => {
     setLastFinishedId(null)
+    setLastFinishedTask(null)
   }, [])
+
+  const saveCheckin = useCallback(
+    async (id: string, rating: FocusRating, note?: string, completeTaskId?: string) => {
+      await db.focusSessions.update(id, {
+        rating,
+        note: note?.trim() || undefined,
+      })
+      if (completeTaskId) {
+        await db.bullets.update(completeTaskId, { status: 'done' })
+        setState((prev) => (prev.taskId === completeTaskId ? { ...prev, taskId: '' } : prev))
+      }
+      setLastFinishedId(null)
+      setLastFinishedTask(null)
+    },
+    [],
+  )
 
   const addManualSession = useCallback(async (input: ManualSessionInput) => {
     const durSec =
@@ -354,6 +378,7 @@ export function FocusProvider({ children }: { children: ReactNode }) {
       elapsed,
       remaining,
       lastFinishedId,
+      lastFinishedTask,
       update,
       start,
       pause,
@@ -365,7 +390,7 @@ export function FocusProvider({ children }: { children: ReactNode }) {
       saveCheckin,
       addManualSession,
     }),
-    [state, elapsed, remaining, lastFinishedId, update, start, pause, finish, discard, extend, resetCycle, dismissCheckin, saveCheckin, addManualSession],
+    [state, elapsed, remaining, lastFinishedId, lastFinishedTask, update, start, pause, finish, discard, extend, resetCycle, dismissCheckin, saveCheckin, addManualSession],
   )
   return <FocusCtx.Provider value={api}>{children}</FocusCtx.Provider>
 }

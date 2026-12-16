@@ -5,6 +5,7 @@ import { addDays, dateLong, formatMinutes, openNoteByTitle, timeLabel, uid, useT
 import { formatQty, isHabitDayDone, migrateBullet, roundQty, toggleHabit } from '../lib/actions'
 import { useFocus } from '../focus/FocusContext'
 import { TopicTag, useTopics } from '../components/topics'
+import { GoogleLogo } from '../google/GoogleDialog'
 import { inTopic, useTopicFilter } from '../topics/context'
 import { IconPlay } from './YouTubeIcons'
 
@@ -390,8 +391,8 @@ export default function TodayWindow() {
                   {renderWikiText(e.text)}
                 </span>
                 {e.gcalId && (
-                  <span className="gcal" title="Sincronizado com o Google Agenda">
-                    G
+                  <span className="gcal-logo" title="Sincronizado com o Google Agenda">
+                    <GoogleLogo size={12} />
                   </span>
                 )}
                 <TopicTag topic={e.topicId ? byId.get(e.topicId) : undefined} />

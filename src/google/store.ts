@@ -9,7 +9,18 @@ import {
   syncCloudNow,
 } from '../cloud/store'
 import { isDesktop } from '../lib/desktop'
-import { markExistingEvents, resetSyncState, syncOnce, type GcalApi } from './sync'
+import {
+  fetchCalendarList,
+  loadCalendarPrefs,
+  markExistingEvents,
+  purgeLocalCalendarEvents,
+  resetSyncState,
+  saveCalendarPrefs,
+  syncOnce,
+  type GcalApi,
+  type GCalendarInfo,
+  type GcalPrefs,
+} from './sync'
 
 /**
  * Estado da conexão com a Conta Google (Login + Google Agenda + Nuvem).
@@ -220,4 +231,41 @@ export async function disconnectAll() {
   localStorage.removeItem(ACCOUNT_KEY)
   set({ connected: false, account: undefined, lastSync: undefined, error: undefined })
   await disconnectCloud()
+}
+
+export type { GCalendarInfo, GcalPrefs }
+export const getCalendarPrefs = loadCalendarPrefs
+
+/** Lista todas as agendas disponíveis na conta Google conectada. */
+export async function listGoogleCalendars(): Promise<GCalendarInfo[]> {
+  if (!status.connected) return []
+  return fetchCalendarList(api)
+}
+
+/** Ativa ou desativa uma agenda do Google na sincronização (ao desativar, limpa cópias locais sem apagar no Google). */
+export async function toggleGoogleCalendar(calId: string, enabled: boolean): Promise<GcalPrefs> {
+  const cur = loadCalendarPrefs()
+  const setIds = new Set(cur.enabledIds)
+  if (enabled) {
+    setIds.add(calId)
+    resetSyncState(calId)
+  } else {
+    setIds.delete(calId)
+    await purgeLocalCalendarEvents(calId)
+  }
+  const next: GcalPrefs = { ...cur, enabledIds: [...setIds] }
+  saveCalendarPrefs(next)
+  if (enabled) void syncNow()
+  return next
+}
+
+/** Vincula (ou desvincula) um Tópico padrão do Bullet Point para eventos vindos de uma agenda do Google. */
+export async function setGoogleCalendarTopic(calId: string, topicId: string): Promise<GcalPrefs> {
+  const cur = loadCalendarPrefs()
+  const topicByCal = { ...cur.topicByCal }
+  if (topicId) topicByCal[calId] = topicId
+  else delete topicByCal[calId]
+  const next: GcalPrefs = { ...cur, topicByCal }
+  saveCalendarPrefs(next)
+  return next
 }

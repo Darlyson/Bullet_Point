@@ -16,13 +16,32 @@ import {
   useToday,
 } from '../lib/date'
 import { TopicSelect, TopicTag, useTopics } from '../components/topics'
+import RichNoteEditor, {
+  DEFAULT_RICH_ACTIVE,
+  RichFormatToolbar,
+  type RichActiveFormats,
+  type RichEditorHandle,
+} from '../components/RichNoteEditor'
+import { colorNameFor, PALETTE_COLORS } from '../lib/palette'
+import { renderMarkdown } from '../lib/markdown'
 import { inTopic, useTopicFilter } from '../topics/context'
 import { syncNow as syncGoogleNow, useGoogleStatus } from '../google/store'
+import { GoogleLogo } from '../google/GoogleDialog'
+import { isDesktop } from '../lib/desktop'
+import {
+  buildPresetRule,
+  expandRecurrence,
+  formatRecurrenceLabel,
+  getPresetLabels,
+  inferRecurrenceFromDates,
+  type RecurrenceRule,
+} from '../lib/recurrence'
+import { CustomRecurrenceModal, RecurrenceScopeModal, type SeriesScope } from './CalendarRecurrenceModals'
 import { IconClose } from './YouTubeIcons'
 import type { WindowProps } from './types'
 
 type CalView = 'month' | 'week' | 'agenda'
-type RepeatMode = 'none' | 'weekly' | 'monthly'
+type RepeatPreset = 'none' | 'daily' | 'weekly' | 'monthly' | 'yearly' | 'weekdays' | 'custom'
 
 interface CalLayers {
   events: boolean
@@ -50,6 +69,11 @@ const FOCUS_RATING_LABEL: Record<FocusRating, string> = {
   ok: '😐 Médio',
   distracted: '😵 Distraído',
 }
+
+const EVENT_COLORS = [
+  { id: '', label: 'Padrão / Tópico' },
+  ...PALETTE_COLORS.map((c) => ({ id: c.hex, label: c.name })),
+]
 
 type WeekBlockItem =
   | { kind: 'event'; id: string; startMin: number; endMin: number; ev: Bullet }
@@ -203,13 +227,8 @@ function formatAttachedFocus(sessions: FocusSession[]): { short: string; title: 
   return { short, title }
 }
 
-function addMonthsISO(iso: string, months: number): string {
-  const d = parseISODate(iso)
-  const targetDay = d.getDate()
-  const next = new Date(d.getFullYear(), d.getMonth() + months, 1)
-  const maxDay = new Date(next.getFullYear(), next.getMonth() + 1, 0).getDate()
-  next.setDate(Math.min(targetDay, maxDay))
-  return toISODate(next)
+function daysDiffISO(fromIso: string, toIso: string): number {
+  return Math.round((parseISODate(toIso).getTime() - parseISODate(fromIso).getTime()) / 86_400_000)
 }
 
 /**
@@ -238,7 +257,12 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [selectedBulletId, setSelectedBulletId] = useState<string | null>(null)
   const [selectedFocusId, setSelectedFocusId] = useState<string | null>(null)
+  const [eventPopover, setEventPopover] = useState<{ bullet: Bullet; x: number; y: number } | null>(null)
+  const [calDescFmt, setCalDescFmt] = useState<RichActiveFormats>(DEFAULT_RICH_ACTIVE)
+  const calDescRef = useRef<RichEditorHandle>(null)
   const pendingScrollMinRef = useRef<number | null>(null)
+  const justDraggedRef = useRef(false)
+  const clickTimerRef = useRef<{ id: string; timer: number } | null>(null)
   const savedDetailRatio = typeof win.config?.detailRatio === 'number' ? win.config.detailRatio : 0.3
   const [detailRatio, setDetailRatio] = useState<number>(savedDetailRatio)
   const [draggingSplit, setDraggingSplit] = useState(false)
@@ -249,14 +273,22 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
   const [monthTileLayout, setMonthTileLayout] = useState({ size: 16, gap: 3, maxTiles: 12 })
   const [dragOverDate, setDragOverDate] = useState<string | null>(null)
   const [dragOverAllDay, setDragOverAllDay] = useState<string | null>(null)
-  const [dragOverSlot, setDragOverSlot] = useState<string | null>(null)
+  const [dragOverTime, setDragOverTime] = useState<{ date: string; min: number } | null>(null)
   const [dragGhost, setDragGhost] = useState<{ label: string; x: number; y: number } | null>(null)
+  const [resizePreview, setResizePreview] = useState<{ id: string; endMin: number } | null>(null)
   const dragStateRef = useRef<{
     id: string
     label: string
     startX: number
     startY: number
     active: boolean
+  } | null>(null)
+  const resizeStateRef = useRef<{
+    id: string
+    date: string
+    startMin: number
+    curEndMin: number
+    colEl: HTMLElement
   } | null>(null)
   const moveBulletToDateRef = useRef<(id: string, toDate: string) => Promise<void>>(async () => {})
   const moveBulletToAllDayRef = useRef<(id: string, toDate: string) => Promise<void>>(async () => {})
@@ -270,15 +302,30 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
   const { byId } = useTopics()
   const gcal = useGoogleStatus()
 
-  // Modal flutuante de criação rápida (padrão Google Calendar)
+  // Modal flutuante unificado de criação e edição (padrão Google Calendar)
   const [createOpen, setCreateOpen] = useState(false)
   const [newType, setNewType] = useState<BulletType>('event')
   const [newDate, setNewDate] = useState('')
+  const [newEndDate, setNewEndDate] = useState('')
+  const [newAllDay, setNewAllDay] = useState(false)
   const [newText, setNewText] = useState('')
+  const [newLocation, setNewLocation] = useState('')
   const [newDesc, setNewDesc] = useState('')
+  const [newMeetLink, setNewMeetLink] = useState('')
   const [newTime, setNewTime] = useState('')
   const [newEndTime, setNewEndTime] = useState('')
-  const [newRepeat, setNewRepeat] = useState<RepeatMode>('none')
+  const [newBusy, setNewBusy] = useState(true)
+  const [newReminderMin, setNewReminderMin] = useState<string>('')
+  const [newColor, setNewColor] = useState('')
+  const [newRepeatPreset, setNewRepeatPreset] = useState<RepeatPreset>('none')
+  const [customRule, setCustomRule] = useState<RecurrenceRule | null>(null)
+  const [editInitialRuleKey, setEditInitialRuleKey] = useState<string>('')
+  const [customRecOpen, setCustomRecOpen] = useState(false)
+  const [pendingSeriesOp, setPendingSeriesOp] = useState<{
+    mode: 'edit' | 'delete'
+    title: string
+    onConfirm: (scope: SeriesScope) => Promise<void>
+  } | null>(null)
   const [topicId, setTopicId] = useState<string>()
   const activeTopicId = topicId ?? filter
   const quickInputRef = useRef<HTMLInputElement>(null)
@@ -377,8 +424,9 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
         : cells[cells.length - 1].iso
 
   const data = useLiveQuery(async () => {
+    const bulletStart = view === 'week' ? addDays(rangeStart, -1) : rangeStart
     const [bullets, sessions, reflections, monthlyGoals] = await Promise.all([
-      db.bullets.where('date').between(rangeStart, rangeEnd, true, true).toArray(),
+      db.bullets.where('date').between(bulletStart, rangeEnd, true, true).toArray(),
       db.focusSessions.where('date').between(rangeStart, rangeEnd, true, true).toArray(),
       db.dailyReflections.where('id').between(rangeStart, rangeEnd, true, true).toArray(),
       db.bullets.where('date').equals(monthKey).toArray(),
@@ -562,10 +610,20 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
 
   function focusQuickAdd(iso: string, presetTime?: string) {
     pickDay(iso)
+    setEditingId(null)
     setNewDate(iso)
+    setNewEndDate(iso)
+    setNewAllDay(!presetTime)
     setNewText('')
+    setNewLocation('')
     setNewDesc('')
-    setNewRepeat('none')
+    setNewMeetLink('')
+    setNewBusy(true)
+    setNewReminderMin('')
+    setNewColor('')
+    setNewRepeatPreset('none')
+    setCustomRule(null)
+    setTopicId(filter || undefined)
     if (presetTime) {
       setNewType('event')
       setNewTime(presetTime)
@@ -579,6 +637,59 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
     }
     setCreateOpen(true)
     window.setTimeout(() => quickInputRef.current?.focus(), 40)
+  }
+
+  function openEditModal(b: Bullet) {
+    setEventPopover(null)
+    setEditingId(b.id)
+    setNewType(b.type)
+    setNewDate(b.date)
+    setNewEndDate(b.endDate ?? b.date)
+    setNewAllDay(b.type === 'event' && !b.time)
+    setNewText(b.text)
+    setNewLocation(b.location ?? '')
+    setNewDesc(b.description ?? '')
+    setNewMeetLink(b.meetLink ?? '')
+    setNewTime(b.time ?? '')
+    setNewEndTime(b.endTime ?? '')
+    setNewBusy(b.busy !== false)
+    setNewReminderMin(b.reminderMin !== undefined ? String(b.reminderMin) : '')
+    setNewColor((b.color ?? '').toLowerCase())
+    setTopicId(b.topicId ?? '')
+    if (b.recurrenceRule) {
+      setCustomRule(b.recurrenceRule)
+      setNewRepeatPreset('custom')
+      setEditInitialRuleKey(JSON.stringify(b.recurrenceRule))
+    } else {
+      setCustomRule(null)
+      setNewRepeatPreset('none')
+      setEditInitialRuleKey('')
+      if (b.seriesId) {
+        const sid = b.seriesId
+        void db.bullets
+          .filter((x) => x.seriesId === sid)
+          .toArray()
+          .then((siblings) => {
+            const inferred = inferRecurrenceFromDates(siblings.map((x) => x.date))
+            if (inferred) {
+              setCustomRule(inferred)
+              setNewRepeatPreset('custom')
+              setEditInitialRuleKey(JSON.stringify(inferred))
+            }
+          })
+      }
+    }
+    setCreateOpen(true)
+    window.setTimeout(() => quickInputRef.current?.focus(), 40)
+  }
+
+  async function openExternalLink(url: string) {
+    if (isDesktop()) {
+      const { openUrl } = await import('@tauri-apps/plugin-opener')
+      await openUrl(url)
+    } else {
+      window.open(url, '_blank', 'noopener,noreferrer')
+    }
   }
 
   function toggleLayer(key: keyof CalLayers) {
@@ -670,18 +781,149 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
   async function addQuick(e: React.FormEvent) {
     e.preventDefault()
     if (!newText.trim()) return
-    const timePatch =
-      newType === 'event' && newTime
-        ? { time: newTime, endTime: newEndTime && newEndTime > newTime ? newEndTime : undefined }
-        : {}
-
     const targetDate = newDate || selected
-    const dates: string[] = [targetDate]
-    if (newType === 'event' && newRepeat === 'weekly') {
-      for (let i = 1; i < 8; i++) dates.push(addDays(targetDate, i * 7))
-    } else if (newType === 'event' && newRepeat === 'monthly') {
-      for (let i = 1; i < 6; i++) dates.push(addMonthsISO(targetDate, i))
+    const useClock = newType === 'event' && !newAllDay && Boolean(newTime)
+    const hasEnd = Boolean(useClock && newEndTime && newEndTime !== newTime)
+    const explicitEndDate = newEndDate && newEndDate > targetDate ? newEndDate : undefined
+    const crossesMidnight = Boolean(hasEnd && !explicitEndDate && newEndTime < newTime)
+    const resolvedEndDate = explicitEndDate ?? (crossesMidnight ? addDays(targetDate, 1) : undefined)
+    const reminderVal = newReminderMin !== '' && Number.isFinite(Number(newReminderMin)) ? Number(newReminderMin) : undefined
+    const eventExtras =
+      newType === 'event'
+        ? {
+            location: newLocation.trim() || undefined,
+            description: newDesc.trim() || undefined,
+            meetLink: newMeetLink.trim() || undefined,
+            busy: newBusy,
+            reminderMin: reminderVal,
+            color: newColor || undefined,
+            time: useClock ? newTime : undefined,
+            endTime: hasEnd ? newEndTime : undefined,
+            endDate: resolvedEndDate,
+          }
+        : {
+            location: undefined,
+            description: undefined,
+            meetLink: undefined,
+            busy: undefined,
+            reminderMin: undefined,
+            color: undefined,
+            time: undefined,
+            endTime: undefined,
+            endDate: undefined,
+          }
+
+    const spanDays =
+      resolvedEndDate && resolvedEndDate > targetDate
+        ? Math.max(1, daysDiffISO(targetDate, resolvedEndDate))
+        : 0
+
+    const activeRule: RecurrenceRule | null =
+      newRepeatPreset === 'none'
+        ? null
+        : newRepeatPreset === 'custom'
+          ? customRule
+          : buildPresetRule(newRepeatPreset, targetDate)
+
+    if (editingId) {
+      const orig = await db.bullets.get(editingId)
+      const editId = editingId
+      const nextRuleKey = activeRule ? JSON.stringify(activeRule) : ''
+      const ruleChanged = nextRuleKey !== editInitialRuleKey
+
+      // Se o usuário adicionou ou alterou a recorrência durante a edição
+      if (ruleChanged && newType !== 'note') {
+        setEditingId(null)
+        setCreateOpen(false)
+        const nextDates = activeRule ? expandRecurrence(targetDate, activeRule) : [targetDate]
+        const nextSeriesId = nextDates.length > 1 ? orig?.seriesId || uid() : undefined
+        const nextLabel = nextSeriesId && activeRule ? formatRecurrenceLabel(targetDate, activeRule) : undefined
+        await db.transaction('rw', db.bullets, async () => {
+          // Remove ocorrências futuras antigas da mesma série (mantém passadas e substitui a partir de targetDate)
+          if (orig?.seriesId) {
+            const futureIds = (await db.bullets.filter((x) => x.seriesId === orig.seriesId && x.date >= orig.date && x.id !== editId).toArray()).map((x) => x.id)
+            if (futureIds.length > 0) await db.bullets.bulkDelete(futureIds)
+          }
+          await db.bullets.update(editId, {
+            date: nextDates[0],
+            type: newType,
+            text: newText.trim(),
+            topicId: topicId || undefined,
+            seriesId: nextSeriesId,
+            recurrenceLabel: nextLabel,
+            recurrenceRule: nextSeriesId ? activeRule ?? undefined : undefined,
+            ...eventExtras,
+            endDate: spanDays > 0 ? addDays(nextDates[0], spanDays) : undefined,
+          })
+          const baseCreated = Date.now()
+          for (let i = 1; i < nextDates.length; i++) {
+            await db.bullets.add({
+              id: uid(),
+              date: nextDates[i],
+              type: newType,
+              status: 'open',
+              text: newText.trim(),
+              topicId: topicId || undefined,
+              createdAt: baseCreated + i,
+              seriesId: nextSeriesId,
+              recurrenceLabel: nextLabel,
+              recurrenceRule: activeRule ?? undefined,
+              ...eventExtras,
+              endDate: spanDays > 0 ? addDays(nextDates[i], spanDays) : undefined,
+            })
+          }
+        })
+        if (targetDate !== selected) pickDay(targetDate)
+        return
+      }
+
+      const applyEdit = async (scope: SeriesScope) => {
+        const siblings = orig?.seriesId
+          ? await db.bullets.filter((x) => x.seriesId === orig.seriesId).toArray()
+          : []
+        const targets =
+          orig && siblings.length > 1
+            ? scope === 'single'
+              ? [orig]
+              : scope === 'following'
+                ? siblings.filter((x) => x.date >= orig.date)
+                : siblings
+            : orig
+              ? [orig]
+              : []
+        const deltaDays = orig ? daysDiffISO(orig.date, targetDate) : 0
+        await db.transaction('rw', db.bullets, async () => {
+          for (const item of targets) {
+            const nextItemDate = item.id === editId ? targetDate : deltaDays !== 0 ? addDays(item.date, deltaDays) : item.date
+            await db.bullets.update(item.id, {
+              date: nextItemDate,
+              type: newType,
+              text: newText.trim(),
+              topicId: topicId || undefined,
+              ...eventExtras,
+              endDate: spanDays > 0 ? addDays(nextItemDate, spanDays) : undefined,
+            })
+          }
+        })
+        if (targetDate !== selected) pickDay(targetDate)
+      }
+
+      setEditingId(null)
+      setCreateOpen(false)
+      if (orig?.seriesId) {
+        const count = await db.bullets.filter((x) => x.seriesId === orig.seriesId).count()
+        if (count > 1) {
+          setPendingSeriesOp({ mode: 'edit', title: newText.trim(), onConfirm: applyEdit })
+          return
+        }
+      }
+      await applyEdit('single')
+      return
     }
+
+    const dates = newType !== 'note' && activeRule ? expandRecurrence(targetDate, activeRule) : [targetDate]
+    const seriesId = dates.length > 1 ? uid() : undefined
+    const recurrenceLabel = seriesId && activeRule ? formatRecurrenceLabel(targetDate, activeRule) : undefined
 
     const baseCreated = Date.now()
     await db.transaction('rw', db.bullets, async () => {
@@ -692,20 +934,50 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
           type: newType,
           status: 'open',
           text: newText.trim(),
-          description: newType === 'event' && newDesc.trim() ? newDesc.trim() : undefined,
           topicId: activeTopicId || undefined,
           createdAt: baseCreated + i,
-          ...timePatch,
+          seriesId,
+          recurrenceLabel,
+          recurrenceRule: seriesId ? activeRule ?? undefined : undefined,
+          ...eventExtras,
+          endDate: spanDays > 0 ? addDays(dates[i], spanDays) : undefined,
         })
       }
     })
     setNewText('')
+    setNewLocation('')
     setNewDesc('')
+    setNewMeetLink('')
     setNewTime('')
     setNewEndTime('')
-    setNewRepeat('none')
+    setNewColor('')
+    setNewRepeatPreset('none')
+    setCustomRule(null)
     setCreateOpen(false)
     if (targetDate !== selected) pickDay(targetDate)
+  }
+
+  async function requestDeleteBullet(b: Bullet) {
+    if (b.seriesId) {
+      const siblings = await db.bullets.filter((x) => x.seriesId === b.seriesId).toArray()
+      if (siblings.length > 1) {
+        setPendingSeriesOp({
+          mode: 'delete',
+          title: b.text,
+          onConfirm: async (scope) => {
+            const targets =
+              scope === 'single'
+                ? [b]
+                : scope === 'following'
+                  ? siblings.filter((x) => x.date >= b.date)
+                  : siblings
+            await db.bullets.bulkDelete(targets.map((t) => t.id))
+          },
+        })
+        return
+      }
+    }
+    await db.bullets.delete(b.id)
   }
 
   async function addMonthlyGoal(e: React.FormEvent) {
@@ -726,43 +998,165 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
   async function moveBulletToDate(bulletId: string, toDate: string) {
     const b = await db.bullets.get(bulletId)
     if (!b || b.date === toDate) return
-    await db.bullets.update(bulletId, { date: toDate })
-    pickDay(toDate)
+    const deltaDays = daysDiffISO(b.date, toDate)
+    const spanDays = b.endDate && b.endDate > b.date ? Math.max(1, daysDiffISO(b.date, b.endDate)) : 0
+
+    const applyMove = async (scope: SeriesScope) => {
+      const siblings = b.seriesId ? await db.bullets.filter((x) => x.seriesId === b.seriesId).toArray() : []
+      const targets =
+        siblings.length > 1
+          ? scope === 'single'
+            ? [b]
+            : scope === 'following'
+              ? siblings.filter((x) => x.date >= b.date)
+              : siblings
+          : [b]
+      await db.transaction('rw', db.bullets, async () => {
+        for (const item of targets) {
+          const nextD = item.id === b.id ? toDate : addDays(item.date, deltaDays)
+          await db.bullets.update(item.id, {
+            date: nextD,
+            endDate: spanDays > 0 ? addDays(nextD, spanDays) : undefined,
+          })
+        }
+      })
+      pickDay(toDate)
+    }
+
+    if (b.seriesId) {
+      const count = await db.bullets.filter((x) => x.seriesId === b.seriesId).count()
+      if (count > 1) {
+        setPendingSeriesOp({ mode: 'edit', title: b.text, onConfirm: applyMove })
+        return
+      }
+    }
+    await applyMove('single')
   }
 
   /** Move um item com horário para a faixa "Dia" (remove hora de início e fim). */
   async function moveBulletToAllDay(bulletId: string, toDate: string) {
     const b = await db.bullets.get(bulletId)
     if (!b) return
-    await db.bullets.update(bulletId, { date: toDate, time: undefined, endTime: undefined })
-    pickDay(toDate)
+    const deltaDays = daysDiffISO(b.date, toDate)
+    const applyAllDay = async (scope: SeriesScope) => {
+      const siblings = b.seriesId ? await db.bullets.filter((x) => x.seriesId === b.seriesId).toArray() : []
+      const targets =
+        siblings.length > 1
+          ? scope === 'single'
+            ? [b]
+            : scope === 'following'
+              ? siblings.filter((x) => x.date >= b.date)
+              : siblings
+          : [b]
+      await db.transaction('rw', db.bullets, async () => {
+        for (const item of targets) {
+          const nextD = item.id === b.id ? toDate : deltaDays !== 0 ? addDays(item.date, deltaDays) : item.date
+          await db.bullets.update(item.id, { date: nextD, time: undefined, endTime: undefined, endDate: undefined })
+        }
+      })
+      pickDay(toDate)
+    }
+    if (b.seriesId) {
+      const count = await db.bullets.filter((x) => x.seriesId === b.seriesId).count()
+      if (count > 1) {
+        setPendingSeriesOp({ mode: 'edit', title: b.text, onConfirm: applyAllDay })
+        return
+      }
+    }
+    await applyAllDay('single')
   }
 
-  /** Move um item arrastado diretamente para um dia + hora na visão Semana (preservando duração). */
-  async function moveBulletToSlot(bulletId: string, toDate: string, hour: number) {
+  /** Move um item arrastado diretamente para um dia + minuto (passos de 10m) preservando duração e cruzamento de meia-noite. */
+  async function moveBulletToSlot(bulletId: string, toDate: string, nextStartMin: number) {
     const b = await db.bullets.get(bulletId)
     if (!b) return
-    const nextStartMin = hour * 60
-    const nextTime = minutesToHHMM(nextStartMin)
+    const clampedStart = Math.max(0, Math.min(23 * 60 + 50, nextStartMin))
+    const nextTime = minutesToHHMM(clampedStart)
     let nextEndTime: string | undefined
+    let spanDays = 0
     const oldStart = timeToMinutes(b.time)
     const oldEnd = timeToMinutes(b.endTime)
-    if (oldStart !== null && oldEnd !== null && oldEnd > oldStart) {
-      nextEndTime = minutesToHHMM(nextStartMin + (oldEnd - oldStart))
+    let durMin: number | null = null
+    if (oldStart !== null && oldEnd !== null) {
+      if (b.endDate && b.endDate > b.date) {
+        const oldSpan = Math.max(1, daysDiffISO(b.date, b.endDate))
+        durMin = oldSpan * 24 * 60 + oldEnd - oldStart
+      } else if (oldEnd > oldStart) {
+        durMin = oldEnd - oldStart
+      }
     }
-    await db.bullets.update(bulletId, {
-      date: toDate,
-      type: 'event',
-      time: nextTime,
-      endTime: nextEndTime,
-    })
-    pickDay(toDate)
+    if (durMin !== null && durMin > 0) {
+      const endTotal = clampedStart + durMin
+      const extraDays = Math.floor(endTotal / (24 * 60))
+      const remMin = endTotal % (24 * 60)
+      if (extraDays > 0 && remMin === 0) {
+        spanDays = extraDays > 1 ? extraDays - 1 : 0
+        nextEndTime = '23:59'
+      } else if (extraDays > 0) {
+        spanDays = extraDays
+        nextEndTime = minutesToHHMM(remMin)
+      } else {
+        nextEndTime = minutesToHHMM(remMin)
+      }
+    }
+
+    const deltaDays = daysDiffISO(b.date, toDate)
+    const applySlot = async (scope: SeriesScope) => {
+      const siblings = b.seriesId ? await db.bullets.filter((x) => x.seriesId === b.seriesId).toArray() : []
+      const targets =
+        siblings.length > 1
+          ? scope === 'single'
+            ? [b]
+            : scope === 'following'
+              ? siblings.filter((x) => x.date >= b.date)
+              : siblings
+          : [b]
+      await db.transaction('rw', db.bullets, async () => {
+        for (const item of targets) {
+          const nextD = item.id === b.id ? toDate : deltaDays !== 0 ? addDays(item.date, deltaDays) : item.date
+          await db.bullets.update(item.id, {
+            date: nextD,
+            type: 'event',
+            time: nextTime,
+            endTime: nextEndTime,
+            endDate: spanDays > 0 ? addDays(nextD, spanDays) : undefined,
+          })
+        }
+      })
+      pickDay(toDate)
+    }
+
+    if (b.seriesId) {
+      const count = await db.bullets.filter((x) => x.seriesId === b.seriesId).count()
+      if (count > 1) {
+        setPendingSeriesOp({ mode: 'edit', title: b.text, onConfirm: applySlot })
+        return
+      }
+    }
+    await applySlot('single')
+  }
+
+  function beginResizeDrag(e: React.PointerEvent, bullet: Bullet, startMin: number, endMin: number) {
+    if (e.button !== 0) return
+    e.stopPropagation()
+    e.preventDefault()
+    const colEl = (e.currentTarget as HTMLElement).closest<HTMLElement>('[data-drop-daycol]')
+    if (!colEl) return
+    setEventPopover(null)
+    resizeStateRef.current = {
+      id: bullet.id,
+      date: bullet.date,
+      startMin,
+      curEndMin: endMin,
+      colEl,
+    }
+    setResizePreview({ id: bullet.id, endMin })
   }
 
   function beginPointerDrag(e: React.PointerEvent, bullet: Bullet) {
     if (e.button !== 0) return
     const target = e.target as HTMLElement | null
-    if (target?.closest('button, input, select')) return
+    if (target?.closest('button, input, select, .cal-block-resize')) return
     dragStateRef.current = {
       id: bullet.id,
       label: bullet.text,
@@ -780,6 +1174,23 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
 
   useEffect(() => {
     const onMove = (e: PointerEvent) => {
+      const rs = resizeStateRef.current
+      if (rs) {
+        e.preventDefault()
+        const rect = rs.colEl.getBoundingClientRect()
+        const relY = e.clientY - rect.top
+        const snapped = Math.round(((relY / HOUR_H) * 60) / 10) * 10
+        const nextEnd = Math.max(rs.startMin + 10, Math.min(24 * 60, snapped))
+        rs.curEndMin = nextEnd
+        setResizePreview({ id: rs.id, endMin: nextEnd })
+        const endTxt = nextEnd === 24 * 60 ? '00:00 (+1d)' : minutesToHHMM(nextEnd)
+        setDragGhost({
+          label: `${minutesToHHMM(rs.startMin)} – ${endTxt}`,
+          x: e.clientX,
+          y: e.clientY,
+        })
+        return
+      }
       const ds = dragStateRef.current
       if (!ds) return
       if (!ds.active) {
@@ -787,42 +1198,105 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
         ds.active = true
       }
       e.preventDefault()
-      setDragGhost({ label: ds.label, x: e.clientX, y: e.clientY })
       const hit = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null
-      const slotEl = hit?.closest<HTMLElement>('[data-drop-slot]')
-      if (slotEl) {
-        setDragOverSlot(slotEl.dataset.dropSlot ?? null)
+      const dayColEl = hit?.closest<HTMLElement>('[data-drop-daycol]')
+      if (dayColEl?.dataset.dropDaycol) {
+        const rect = dayColEl.getBoundingClientRect()
+        const relY = e.clientY - rect.top
+        const snapMin = Math.max(0, Math.min(23 * 60 + 50, Math.round(((relY / HOUR_H) * 60) / 10) * 10))
+        setDragGhost({ label: `${minutesToHHMM(snapMin)} · ${ds.label}`, x: e.clientX, y: e.clientY })
+        setDragOverTime({ date: dayColEl.dataset.dropDaycol, min: snapMin })
         setDragOverAllDay(null)
         setDragOverDate(null)
         return
       }
+      setDragGhost({ label: ds.label, x: e.clientX, y: e.clientY })
       const allDayEl = hit?.closest<HTMLElement>('[data-drop-allday]')
       if (allDayEl) {
         setDragOverAllDay(allDayEl.dataset.dropAllday ?? null)
-        setDragOverSlot(null)
+        setDragOverTime(null)
         setDragOverDate(null)
         return
       }
       const dateEl = hit?.closest<HTMLElement>('[data-drop-date]')
-      setDragOverSlot(null)
+      setDragOverTime(null)
       setDragOverAllDay(null)
       setDragOverDate(dateEl?.dataset.dropDate ?? null)
     }
 
     const onUp = (e: PointerEvent) => {
+      const rs = resizeStateRef.current
+      if (rs) {
+        resizeStateRef.current = null
+        setDragGhost(null)
+        justDraggedRef.current = true
+        window.setTimeout(() => {
+          justDraggedRef.current = false
+        }, 120)
+        const prevId = rs.id
+        const nextEnd = rs.curEndMin
+        const applyResize = async () => {
+          const orig = await db.bullets.get(prevId)
+          const runForScope = async (scope: SeriesScope) => {
+            const siblings = orig?.seriesId
+              ? await db.bullets.filter((x) => x.seriesId === orig.seriesId).toArray()
+              : []
+            const targets =
+              orig && siblings.length > 1
+                ? scope === 'single'
+                  ? [orig]
+                  : scope === 'following'
+                    ? siblings.filter((x) => x.date >= orig.date)
+                    : siblings
+                : orig
+                  ? [orig]
+                  : []
+            await db.transaction('rw', db.bullets, async () => {
+              for (const item of targets) {
+                const patch =
+                  nextEnd === 24 * 60
+                    ? { endTime: '00:00', endDate: addDays(item.date, 1) }
+                    : { endTime: minutesToHHMM(nextEnd), endDate: undefined }
+                await db.bullets.update(item.id, patch)
+              }
+            })
+            window.setTimeout(() => {
+              setResizePreview((cur) => (cur?.id === prevId && cur.endMin === nextEnd ? null : cur))
+            }, 80)
+          }
+          if (orig?.seriesId) {
+            const count = await db.bullets.filter((x) => x.seriesId === orig.seriesId).count()
+            if (count > 1) {
+              setResizePreview(null)
+              setPendingSeriesOp({ mode: 'edit', title: orig.text, onConfirm: runForScope })
+              return
+            }
+          }
+          await runForScope('single')
+        }
+        void applyResize()
+        return
+      }
       const ds = dragStateRef.current
       if (!ds) return
       dragStateRef.current = null
       setDragGhost(null)
       setDragOverDate(null)
       setDragOverAllDay(null)
-      setDragOverSlot(null)
+      setDragOverTime(null)
       if (!ds.active) return
+      justDraggedRef.current = true
+      window.setTimeout(() => {
+        justDraggedRef.current = false
+      }, 120)
 
       const hit = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null
-      const slotEl = hit?.closest<HTMLElement>('[data-drop-slot]')
-      if (slotEl?.dataset.dropDate && slotEl.dataset.dropHour) {
-        void moveBulletToSlotRef.current(ds.id, slotEl.dataset.dropDate, Number(slotEl.dataset.dropHour))
+      const dayColEl = hit?.closest<HTMLElement>('[data-drop-daycol]')
+      if (dayColEl?.dataset.dropDaycol) {
+        const rect = dayColEl.getBoundingClientRect()
+        const relY = e.clientY - rect.top
+        const snapMin = Math.max(0, Math.min(23 * 60 + 50, Math.round(((relY / HOUR_H) * 60) / 10) * 10))
+        void moveBulletToSlotRef.current(ds.id, dayColEl.dataset.dropDaycol, snapMin)
         return
       }
       const allDayEl = hit?.closest<HTMLElement>('[data-drop-allday]')
@@ -1101,7 +1575,7 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
                             tiles.push({
                               key: `te-${ev.id}`,
                               kind: 'event',
-                              color: topic?.color ?? 'var(--accent)',
+                              color: topic?.color ?? ev.color ?? 'var(--accent)',
                               title: `○ ${ev.time ? `${timeLabel(ev)} · ` : ''}${ev.text}${topic ? ` (${topic.name})` : ''}`,
                               onClick: () => {
                                 pickDay(c.iso)
@@ -1224,12 +1698,13 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
                           {layers.events &&
                             info?.events.slice(0, 2).map((ev) => {
                               const topic = ev.topicId ? byId.get(ev.topicId) : undefined
+                              const evCol = topic?.color ?? ev.color
                               return (
                                 <div
                                   key={ev.id}
                                   onPointerDown={(e) => beginPointerDrag(e, ev)}
                                   className="cal-ev"
-                                  style={topic ? { borderLeftColor: topic.color } : undefined}
+                                  style={evCol ? { borderLeftColor: evCol } : undefined}
                                   title={`${ev.time ? ev.time + ' ' : ''}${ev.text} (arraste para outro dia)`}
                                 >
                                   {ev.time && <span className="cal-ev-time">{ev.time}</span>}
@@ -1332,15 +1807,16 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
                     >
                       {allDay.map((ev) => {
                         const topic = ev.topicId ? byId.get(ev.topicId) : undefined
+                        const evCol = topic?.color ?? ev.color
                         return (
                           <div
                             key={ev.id}
                             onPointerDown={(e) => beginPointerDrag(e, ev)}
                             className="cal-ev"
-                            style={topic ? { borderLeftColor: topic.color } : undefined}
+                            style={evCol ? { borderLeftColor: evCol } : undefined}
                             onClick={() => {
                               pickDay(d.iso)
-                              setEditingId(ev.id)
+                              openEditModal(ev)
                             }}
                             title={ev.text}
                           >
@@ -1365,11 +1841,28 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
                   </div>
                   {weekDays.map((d) => {
                     const info = data?.byDate.get(d.iso)
+                    const prevInfo = data?.byDate.get(addDays(d.iso, -1))
                     const timed = layers.events ? (info?.events.filter((e) => e.time) ?? []) : []
                     const weekItems: WeekBlockItem[] = []
+                    // Continuação de eventos do dia anterior que cruzaram a meia-noite (ex.: 23:00 → 06:00)
+                    if (layers.events && prevInfo) {
+                      for (const ev of prevInfo.events) {
+                        if (!ev.time || !ev.endDate || ev.endDate < d.iso || !ev.endTime) continue
+                        const endM = ev.endDate > d.iso ? 24 * 60 : (timeToMinutes(ev.endTime) ?? 0)
+                        if (endM > 0) {
+                          weekItems.push({ kind: 'event', id: `${ev.id}__cont_${d.iso}`, startMin: 0, endMin: endM, ev })
+                        }
+                      }
+                    }
                     for (const ev of timed) {
                       const startMin = timeToMinutes(ev.time) ?? 9 * 60
-                      const endMin = timeToMinutes(ev.endTime) ?? startMin + 60
+                      const crossesMidnight = Boolean(ev.endDate && ev.endDate > ev.date)
+                      const rawEnd = timeToMinutes(ev.endTime)
+                      const endMin = crossesMidnight
+                        ? 24 * 60
+                        : rawEnd !== null && rawEnd > startMin
+                          ? rawEnd
+                          : Math.min(24 * 60, startMin + 60)
                       weekItems.push({ kind: 'event', id: ev.id, startMin, endMin, ev })
                     }
                     if (layers.focus) {
@@ -1386,23 +1879,24 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
                     return (
                       <div
                         key={d.iso}
+                        data-drop-daycol={d.iso}
                         className={`cal-week-daycol ${isToday ? 'today' : ''}`}
                       >
-                        {HOURS.map((h) => {
-                          const slotKey = `${d.iso}-${h}`
-                          return (
-                            <div
-                              key={h}
-                              data-drop-slot={slotKey}
-                              data-drop-date={d.iso}
-                              data-drop-hour={String(h)}
-                              className={`cal-week-slot ${dragOverSlot === slotKey ? 'drag-over' : ''}`}
-                              style={{ height: HOUR_H }}
-                              onClick={() => focusQuickAdd(d.iso, `${String(h).padStart(2, '0')}:00`)}
-                              title={`Clique para criar ou solte um item às ${String(h).padStart(2, '0')}:00`}
-                            />
-                          )
-                        })}
+                        {HOURS.map((h) => (
+                          <div
+                            key={h}
+                            className="cal-week-slot"
+                            style={{ height: HOUR_H }}
+                            onClick={() => setEventPopover(null)}
+                            onDoubleClick={() => focusQuickAdd(d.iso, `${String(h).padStart(2, '0')}:00`)}
+                            title={`Duplo clique para criar às ${String(h).padStart(2, '0')}:00 · Arraste blocos (passos de 10 min)`}
+                          />
+                        ))}
+                        {dragOverTime?.date === d.iso && (
+                          <div className="cal-drop-guide" style={{ top: (dragOverTime.min / 60) * HOUR_H }}>
+                            <span className="cal-drop-guide-lbl">{minutesToHHMM(dragOverTime.min)}</span>
+                          </div>
+                        )}
                         {isToday && nowTop >= 0 && nowTop <= HOURS.length * HOUR_H && (
                           <div className="cal-now-line" style={{ top: nowTop }} />
                         )}
@@ -1416,45 +1910,84 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
                           }
                           if (item.kind === 'event') {
                             const ev = item.ev
-                            const durMin = Math.max(1, item.endMin - item.startMin)
+                            const isResizing = resizePreview?.id === ev.id
+                            const effEndMin = isResizing ? resizePreview.endMin : item.endMin
+                            const durMin = Math.max(10, effEndMin - item.startMin)
                             const height = Math.max(20, (durMin / 60) * HOUR_H)
                             const topic = ev.topicId ? byId.get(ev.topicId) : undefined
-                            const rangeText = ev.time ? (ev.endTime ? `${ev.time} – ${ev.endTime}` : ev.time) : ''
+                            const evCol = topic?.color ?? ev.color
+                            const rangeText = isResizing
+                              ? `${minutesToHHMM(item.startMin)} – ${effEndMin === 24 * 60 ? '00:00' : minutesToHHMM(effEndMin)}`
+                              : ev.time
+                                ? ev.endTime
+                                  ? `${ev.time} – ${ev.endTime}`
+                                  : ev.time
+                                : ''
                             return (
                               <div
-                                key={ev.id}
+                                key={item.id}
                                 onPointerDown={(e) => beginPointerDrag(e, ev)}
-                                className={`cal-week-block ${height < 30 ? 'compact' : ''} ${editingId === ev.id || selectedBulletId === ev.id ? 'is-selected' : ''}`}
+                                className={`cal-week-block ${height < 30 ? 'compact' : ''} ${editingId === ev.id || selectedBulletId === ev.id ? 'is-selected' : ''} ${isResizing ? 'is-resizing' : ''}`}
                                 style={{
                                   top,
                                   height,
                                   ...horizontalStyle,
-                                  borderLeftColor: topic?.color ?? 'var(--accent)',
-                                  background: topic
-                                    ? `color-mix(in srgb, ${topic.color} 22%, var(--surface-2))`
+                                  borderLeftColor: evCol ?? 'var(--accent)',
+                                  background: evCol
+                                    ? `color-mix(in srgb, ${evCol} 22%, var(--surface-2))`
                                     : undefined,
                                 }}
                                 onClick={(e) => {
                                   e.stopPropagation()
+                                  if (justDraggedRef.current) return
+                                  const pending = clickTimerRef.current
+                                  if (pending && pending.id === ev.id) {
+                                    window.clearTimeout(pending.timer)
+                                    clickTimerRef.current = null
+                                    openEditModal(ev)
+                                    return
+                                  }
+                                  if (pending) window.clearTimeout(pending.timer)
                                   setSelectedFocusId(null)
                                   setSelectedBulletId(ev.id)
-                                  pickDay(d.iso)
-                                  if (!showDetail) setConfig({ showDetail: true })
-                                  setDetailTab('day')
-                                  setEditingId(ev.id)
+                                  pickDay(ev.date)
+                                  const popW = 310
+                                  const popH = 190
+                                  const x = Math.max(12, Math.min(window.innerWidth - popW - 12, e.clientX + 12))
+                                  const y = Math.max(12, Math.min(window.innerHeight - popH - 12, e.clientY - 24))
+                                  const timer = window.setTimeout(() => {
+                                    clickTimerRef.current = null
+                                    setEventPopover({ bullet: ev, x, y })
+                                  }, 200)
+                                  clickTimerRef.current = { id: ev.id, timer }
                                 }}
-                                title={`${ev.text}${rangeText ? `\n${rangeText}` : ''}${ev.description ? `\n${ev.description}` : ''}`}
+                                onDoubleClick={(e) => {
+                                  e.stopPropagation()
+                                  if (clickTimerRef.current) {
+                                    window.clearTimeout(clickTimerRef.current.timer)
+                                    clickTimerRef.current = null
+                                  }
+                                  openEditModal(ev)
+                                }}
+                                title={`${ev.text}${rangeText ? `\n${rangeText}` : ''}${ev.location ? `\n📍 ${ev.location}` : ''}${ev.description ? `\n${ev.description}` : ''}`}
                               >
                                 <span className="cal-block-title">{ev.text}</span>
                                 {height >= 30 && rangeText && <span className="cal-block-time">{rangeText}</span>}
-                                {height >= 48 && ev.description && (
+                                {height >= 48 && (ev.location || ev.description) && (
                                   <span
                                     className="cal-block-desc"
                                     style={{ WebkitLineClamp: height >= 72 ? 2 : 1 }}
                                   >
-                                    {ev.description}
+                                    {ev.location || ev.description}
                                   </span>
                                 )}
+                                <div
+                                  className="cal-block-resize"
+                                  title="Arraste para alterar a duração (passos de 10 min)"
+                                  onPointerDown={(e) => beginResizeDrag(e, ev, item.startMin, effEndMin)}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onDoubleClick={(e) => e.stopPropagation()}
+                                />
                               </div>
                             )
                           }
@@ -1581,8 +2114,8 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
                               </span>
                             )}
                             {b.gcalId && (
-                              <span className="gcal" title="Sincronizado com o Google Agenda">
-                                G
+                              <span className="gcal-logo" title="Sincronizado com o Google Agenda">
+                                <GoogleLogo size={12} />
                               </span>
                             )}
                             <TopicTag topic={displayTopic} />
@@ -1673,13 +2206,6 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
 
                 <ul className="plain cal-day-list">
                   {data?.dayBullets.map((b) => {
-                    if (editingId === b.id) {
-                      return (
-                        <li key={b.id}>
-                          <CalBulletEdit bullet={b} onDone={() => setEditingId(null)} />
-                        </li>
-                      )
-                    }
                     const attached = layers.focus ? data.focusByBulletId.get(b.id) : undefined
                     const focusTopic = attached?.[0]?.topicId ? byId.get(attached[0].topicId) : undefined
                     const displayTopic = (b.topicId ? byId.get(b.topicId) : undefined) ?? focusTopic
@@ -1727,7 +2253,7 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
                         >
                           {b.type === 'event' ? '○' : b.type === 'note' ? '–' : b.status === 'done' ? '×' : '•'}
                         </button>
-                        <span className="text yt-title" style={{ flex: 1 }} onDoubleClick={() => setEditingId(b.id)}>
+                        <span className="text yt-title" style={{ flex: 1 }} onDoubleClick={() => openEditModal(b)}>
                           {b.signifier === 'priority' ? '★ ' : ''}
                           {renderWikiText(b.text)}
                         </span>
@@ -1748,13 +2274,13 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
                           </span>
                         )}
                         {b.gcalId && (
-                          <span className="gcal" title="Sincronizado com o Google Agenda">
-                            G
+                          <span className="gcal-logo" title="Sincronizado com o Google Agenda">
+                            <GoogleLogo size={12} />
                           </span>
                         )}
                         <TopicTag topic={displayTopic} />
                         <span className="cal-item-actions">
-                          <button type="button" className="icon-btn ghost" title="Editar" onClick={() => setEditingId(b.id)}>
+                          <button type="button" className="icon-btn ghost" title="Editar" onClick={() => openEditModal(b)}>
                             ✎
                           </button>
                           <button
@@ -1902,6 +2428,140 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
         )}
       </div>
 
+      {/* Popover simplificado ao dar 1 clique num evento (padrão Google Calendar) */}
+      {eventPopover &&
+        createPortal(
+          <>
+            <div
+              style={{ position: 'fixed', inset: 0, zIndex: 9991 }}
+              onClick={() => setEventPopover(null)}
+            />
+            {(() => {
+              const ev = eventPopover.bullet
+              const topic = ev.topicId ? byId.get(ev.topicId) : undefined
+              const evCol = topic?.color ?? ev.color ?? 'var(--accent)'
+              const rangeText = ev.time ? (ev.endTime ? `${ev.time} – ${ev.endTime}` : ev.time) : 'Dia todo'
+              return (
+                <div
+                  className="cal-ev-popover"
+                  style={{ left: eventPopover.x, top: eventPopover.y }}
+                  onClick={(e) => e.stopPropagation()}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') setEventPopover(null)
+                  }}
+                >
+                  <div className="cal-ev-pop-head">
+                    <span className="cal-ev-pop-dot" style={{ background: evCol }} />
+                    <span className="cal-ev-pop-title">{ev.text}</span>
+                    <div className="row tight" style={{ flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        className="yt-mini-icon"
+                        title="Editar evento"
+                        onClick={() => openEditModal(ev)}
+                      >
+                        ✎
+                      </button>
+                      <button
+                        type="button"
+                        className="yt-mini-icon"
+                        title="Excluir evento"
+                        onClick={() => {
+                          setEventPopover(null)
+                          void requestDeleteBullet(ev)
+                        }}
+                      >
+                        🗑
+                      </button>
+                      <button
+                        type="button"
+                        className="yt-mini-icon"
+                        title="Fechar"
+                        onClick={() => setEventPopover(null)}
+                      >
+                        <IconClose size={13} />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="small muted cap">
+                    {dateLong(ev.date)} · <strong>{rangeText}</strong>
+                    {ev.endDate && ev.endDate > ev.date ? ` → ${ev.endDate.slice(8, 10)}/${ev.endDate.slice(5, 7)}` : ''}
+                  </div>
+                  {ev.location && (
+                    <button
+                      type="button"
+                      className="cal-loc-link"
+                      title="Abrir endereço no Google Maps"
+                      onClick={() =>
+                        void openExternalLink(
+                          `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(ev.location!)}`,
+                        )
+                      }
+                    >
+                      <span style={{ flexShrink: 0 }}>📍</span>
+                      <span className="cal-loc-text">{ev.location}</span>
+                      <span className="muted" style={{ flexShrink: 0 }}>↗</span>
+                    </button>
+                  )}
+                  {ev.meetLink && (
+                    <button
+                      type="button"
+                      className="cal-meet-btn"
+                      onClick={() => void openExternalLink(ev.meetLink!)}
+                    >
+                      <span>🎥</span>
+                      <span className="cal-loc-text">Entrar na videoconferência</span>
+                      <span style={{ flexShrink: 0 }}>↗</span>
+                    </button>
+                  )}
+                  {ev.description && (
+                    <div className="cal-ev-pop-desc">
+                      {renderMarkdown(ev.description, {
+                        onToggleCheck: () => {},
+                        onSendToToday: () => {},
+                        onOpenWikiLink: openNoteByTitle,
+                        onOpenExternal: (url) => void openExternalLink(url),
+                      })}
+                    </div>
+                  )}
+                  {ev.attendees && ev.attendees.length > 0 && (
+                    <div className="small muted">
+                      👥 {ev.attendees.slice(0, 4).join(', ')}
+                      {ev.attendees.length > 4 ? ` +${ev.attendees.length - 4}` : ''}
+                    </div>
+                  )}
+                  <div className="row tight" style={{ flexWrap: 'wrap' }}>
+                    {topic && <TopicTag topic={topic} />}
+                    {ev.gcalId && (
+                      <span className="chip yt-cat-pill row tight" title="Sincronizado com o Google Agenda">
+                        <GoogleLogo size={12} />
+                        <span>Google Agenda</span>
+                      </span>
+                    )}
+                    {(ev.seriesId || ev.recurrenceLabel) && (
+                      <span className="chip yt-cat-pill" title="Evento recorrente (série vinculada)">
+                        🔁 {ev.recurrenceLabel || 'Recorrente'}
+                      </span>
+                    )}
+                    {ev.busy === false && <span className="chip yt-cat-pill">Livre</span>}
+                    {ev.reminderMin !== undefined && (
+                      <span className="chip yt-cat-pill">
+                        🔔{' '}
+                        {ev.reminderMin === 1440
+                          ? '1 dia'
+                          : ev.reminderMin === 60
+                            ? '1 hora'
+                            : `${ev.reminderMin} min`}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )
+            })()}
+          </>,
+          document.body,
+        )}
+
       {/* Modal flutuante de criação rápida (padrão Google Calendar) */}
       {createOpen &&
         createPortal(
@@ -1961,67 +2621,326 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
                 <input
                   type="date"
                   value={newDate || selected}
-                  onChange={(e) => setNewDate(e.target.value)}
-                  title="Data"
+                  onChange={(e) => {
+                    const next = e.target.value
+                    setNewDate(next)
+                    if (!newEndDate || newEndDate < next) setNewEndDate(next)
+                  }}
+                  title="Data de início"
                 />
-                {newType === 'event' && (
+                {newType === 'event' && !newAllDay && (
                   <>
                     <input
                       type="time"
                       value={newTime}
                       onChange={(e) => setNewTime(e.target.value)}
-                      title="Início (opcional)"
+                      title="Início"
                     />
-                    <span className="muted small">–</span>
+                    <span className="muted small">até</span>
                     <input
                       type="time"
                       value={newEndTime}
                       disabled={!newTime}
                       onChange={(e) => setNewEndTime(e.target.value)}
-                      title="Fim (opcional)"
+                      title="Fim"
                     />
+                  </>
+                )}
+                {newType === 'event' && (
+                  <input
+                    type="date"
+                    value={newEndDate || newDate || selected}
+                    min={newDate || selected}
+                    onChange={(e) => setNewEndDate(e.target.value)}
+                    title="Data de término"
+                  />
+                )}
+              </div>
+
+              {newType !== 'note' && (
+                <div className="cal-modal-row">
+                  {newType === 'event' && (
+                    <label className="check-row small" style={{ cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={newAllDay}
+                        onChange={(e) => {
+                          setNewAllDay(e.target.checked)
+                          if (!e.target.checked && !newTime) {
+                            setNewTime('09:00')
+                            setNewEndTime('10:00')
+                          }
+                        }}
+                      />
+                      <span>Dia inteiro</span>
+                    </label>
+                  )}
+                  {(() => {
+                    const baseDate = newDate || selected
+                    const labels = getPresetLabels(baseDate)
+                    return (
+                      <div className="row tight" style={{ flex: 1, minWidth: 160 }}>
+                        <select
+                          style={{ flex: 1, minWidth: 0 }}
+                          value={newRepeatPreset}
+                          onChange={(e) => {
+                            const val = e.target.value
+                            if (val === '__custom__') {
+                              setCustomRecOpen(true)
+                              return
+                            }
+                            setNewRepeatPreset(val as RepeatPreset)
+                          }}
+                          title="Repetição automática (padrão Google Agenda)"
+                        >
+                          <option value="none">Não se repete</option>
+                          <option value="daily">{labels.daily}</option>
+                          <option value="weekly">{labels.weekly}</option>
+                          <option value="monthly">{labels.monthly}</option>
+                          <option value="yearly">{labels.yearly}</option>
+                          <option value="weekdays">{labels.weekdays}</option>
+                          {customRule && (
+                            <option value="custom">{formatRecurrenceLabel(baseDate, customRule)}</option>
+                          )}
+                          <option value="__custom__">Personalizar…</option>
+                        </select>
+                        {newRepeatPreset === 'custom' && customRule && (
+                          <button
+                            type="button"
+                            className="yt-mini-icon"
+                            title="Editar recorrência personalizada"
+                            onClick={() => setCustomRecOpen(true)}
+                          >
+                            ✎
+                          </button>
+                        )}
+                      </div>
+                    )
+                  })()}
+                </div>
+              )}
+
+              {newType === 'event' && (
+                <>
+                  <div className="cal-modal-row">
+                    <span className="muted small" aria-hidden="true">📍</span>
+                    <input
+                      style={{ flex: 1 }}
+                      placeholder="Adicionar local (ex.: Centro de Informática - UFPB)…"
+                      value={newLocation}
+                      onChange={(e) => setNewLocation(e.target.value)}
+                    />
+                    {newLocation.trim() && (
+                      <button
+                        type="button"
+                        className="yt-mini-icon"
+                        title="Abrir no Google Maps"
+                        onClick={() =>
+                          void openExternalLink(
+                            `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(newLocation.trim())}`,
+                          )
+                        }
+                      >
+                        🗺
+                      </button>
+                    )}
+                  </div>
+                  <div className="cal-modal-row">
+                    <span className="muted small" aria-hidden="true">🎥</span>
+                    <input
+                      style={{ flex: 1 }}
+                      placeholder="Link de videoconferência / Google Meet (opcional)…"
+                      value={newMeetLink}
+                      onChange={(e) => setNewMeetLink(e.target.value)}
+                    />
+                    {newMeetLink.trim() && (
+                      <button
+                        type="button"
+                        className="yt-mini-icon"
+                        title="Abrir videoconferência no navegador"
+                        onClick={() => void openExternalLink(newMeetLink.trim())}
+                      >
+                        ↗
+                      </button>
+                    )}
+                  </div>
+                  <div className="cal-desc-wrap">
+                    <RichFormatToolbar
+                      compact
+                      showWikiLink={false}
+                      active={calDescFmt}
+                      onExec={(cmd) => calDescRef.current?.exec(cmd)}
+                      onInsertEmoji={(em) => calDescRef.current?.insertEmoji(em)}
+                    />
+                    <RichNoteEditor
+                      ref={calDescRef}
+                      noteId={editingId || 'cal-new'}
+                      markdown={newDesc}
+                      onChange={setNewDesc}
+                      onActiveChange={setCalDescFmt}
+                      placeholder="Adicionar uma descrição…"
+                      className="cal-desc-editor"
+                    />
+                  </div>
+                </>
+              )}
+
+              <div className="cal-modal-row">
+                <TopicSelect value={editingId ? (topicId ?? '') : activeTopicId} onChange={setTopicId} />
+                {newType === 'event' && (
+                  <>
+                    <select
+                      value={newBusy ? 'busy' : 'free'}
+                      onChange={(e) => setNewBusy(e.target.value === 'busy')}
+                      title="Disponibilidade no calendário"
+                    >
+                      <option value="busy">Ocupado</option>
+                      <option value="free">Livre</option>
+                    </select>
+                    <select
+                      value={newReminderMin}
+                      onChange={(e) => setNewReminderMin(e.target.value)}
+                      title="Notificação antes do evento"
+                    >
+                      <option value="">🔕 Não notificar</option>
+                      <option value="5">🔔 5 min antes</option>
+                      <option value="10">🔔 10 min antes</option>
+                      <option value="15">🔔 15 min antes</option>
+                      <option value="30">🔔 30 min antes</option>
+                      <option value="60">🔔 1 hora antes</option>
+                      <option value="1440">🔔 1 dia antes</option>
+                    </select>
                   </>
                 )}
               </div>
 
-              {newType === 'event' && (
-                <div className="cal-modal-row">
-                  <input
-                    style={{ flex: 1 }}
-                    placeholder="Adicionar descrição ou local (opcional)…"
-                    value={newDesc}
-                    onChange={(e) => setNewDesc(e.target.value)}
-                  />
-                </div>
-              )}
+              {newType === 'event' && (() => {
+                const normColor = newColor.trim().toLowerCase()
+                const inPalette = EVENT_COLORS.some((c) => c.id === normColor)
+                const swatches =
+                  normColor && !inPalette
+                    ? [...EVENT_COLORS, { id: normColor, label: `Cor da agenda (${normColor})` }]
+                    : EVENT_COLORS
+                const activeTopicColor = topicId ? byId.get(topicId)?.color : undefined
+                return (
+                  <div className="cal-color-box">
+                    <div className="row between" style={{ marginBottom: 6 }}>
+                      <span className="small muted">Cor do evento</span>
+                      <span className="small" style={{ color: 'var(--text-2)', fontWeight: 500 }}>
+                        {normColor ? colorNameFor(normColor) : activeTopicColor ? 'Cor do tópico' : 'Padrão'}
+                      </span>
+                    </div>
+                    <div className="cal-color-grid">
+                      {swatches.map((c) => {
+                        const isActive = normColor === c.id
+                        return (
+                          <button
+                            key={c.id || 'auto'}
+                            type="button"
+                            className={`cal-color-swatch ${isActive ? 'active' : ''}`}
+                            style={{
+                              background: c.id || activeTopicColor || 'var(--surface-3)',
+                              borderColor: !c.id && !isActive ? 'var(--border-strong)' : undefined,
+                            }}
+                            title={c.label}
+                            aria-label={c.label}
+                            aria-pressed={isActive}
+                            onClick={() => setNewColor(c.id)}
+                          >
+                            {isActive ? '✓' : !c.id ? '○' : ''}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )
+              })()}
 
-              <div className="cal-modal-row">
-                {newType === 'event' && (
-                  <select
-                    value={newRepeat}
-                    onChange={(e) => setNewRepeat(e.target.value as RepeatMode)}
-                    title="Repetição automática"
-                  >
-                    <option value="none">Não repete</option>
-                    <option value="weekly">Semanal (8x)</option>
-                    <option value="monthly">Mensal (6x)</option>
-                  </select>
+              <div className="row between" style={{ marginTop: 4 }}>
+                {editingId ? (
+                  <div className="row tight">
+                    <button
+                      type="button"
+                      className="ghost"
+                      style={{ color: 'var(--err)' }}
+                      onClick={() => {
+                        const id = editingId
+                        setEditingId(null)
+                        setCreateOpen(false)
+                        void db.bullets.get(id).then((b) => {
+                          if (b) void requestDeleteBullet(b)
+                        })
+                      }}
+                    >
+                      🗑 Excluir
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost"
+                      title="Criar uma cópia deste evento"
+                      onClick={() => {
+                        setEditingId(null)
+                      }}
+                    >
+                      ❐ Duplicar
+                    </button>
+                  </div>
+                ) : (
+                  <span />
                 )}
-                <TopicSelect value={activeTopicId} onChange={setTopicId} />
-              </div>
-
-              <div className="row tight" style={{ justifyContent: 'flex-end', marginTop: 4 }}>
-                <button type="button" className="ghost" onClick={() => setCreateOpen(false)}>
-                  Cancelar
-                </button>
-                <button type="submit" className="primary" disabled={!newText.trim()}>
-                  Salvar
-                </button>
+                <div className="row tight">
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={() => {
+                      setEditingId(null)
+                      setCreateOpen(false)
+                    }}
+                  >
+                    Cancelar
+                  </button>
+                  <button type="submit" className="primary" disabled={!newText.trim()}>
+                    Salvar
+                  </button>
+                </div>
               </div>
             </form>
           </div>,
           document.body,
         )}
+
+      {/* Modal de Recorrência Personalizada (Caixa 2) */}
+      {customRecOpen && (
+        <CustomRecurrenceModal
+          startDate={newDate || selected}
+          initialRule={
+            customRule ??
+            (newRepeatPreset !== 'none' && newRepeatPreset !== 'custom'
+              ? buildPresetRule(newRepeatPreset, newDate || selected)
+              : null)
+          }
+          onCancel={() => setCustomRecOpen(false)}
+          onSave={(rule) => {
+            setCustomRule(rule)
+            setNewRepeatPreset('custom')
+            setCustomRecOpen(false)
+          }}
+        />
+      )}
+
+      {/* Diálogo "Editar / Excluir evento recorrente" (Caixa 3) */}
+      {pendingSeriesOp && (
+        <RecurrenceScopeModal
+          mode={pendingSeriesOp.mode}
+          title={pendingSeriesOp.title}
+          onCancel={() => setPendingSeriesOp(null)}
+          onConfirm={(scope) => {
+            const op = pendingSeriesOp
+            setPendingSeriesOp(null)
+            void op.onConfirm(scope)
+          }}
+        />
+      )}
 
       {/* Fantasma visual que acompanha o cursor ao arrastar um item (portal no body para nunca cortar) */}
       {dragGhost &&
@@ -2032,80 +2951,5 @@ export default function CalendarWindow({ win, setConfig }: WindowProps) {
           document.body,
         )}
     </div>
-  )
-}
-
-function CalBulletEdit({ bullet, onDone }: { bullet: Bullet; onDone: () => void }) {
-  const [type, setType] = useState<BulletType>(bullet.type)
-  const [text, setText] = useState(bullet.text)
-  const [description, setDescription] = useState(bullet.description ?? '')
-  const [date, setDate] = useState(bullet.date)
-  const [time, setTime] = useState(bullet.time ?? '')
-  const [endTime, setEndTime] = useState(bullet.endTime ?? '')
-  const [topicId, setTopicId] = useState(bullet.topicId ?? '')
-
-  async function save(e: React.FormEvent) {
-    e.preventDefault()
-    if (!text.trim()) return
-    await db.bullets.update(bullet.id, {
-      type,
-      text: text.trim(),
-      description: description.trim() || undefined,
-      date: date || bullet.date,
-      topicId: topicId || undefined,
-      time: type === 'event' && time ? time : undefined,
-      endTime: type === 'event' && time && endTime > time ? endTime : undefined,
-    })
-    onDone()
-  }
-
-  return (
-    <form
-      className="focus-panel"
-      style={{ width: '100%' }}
-      onSubmit={save}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape') onDone()
-      }}
-    >
-      <div className="row tight">
-        <button
-          type="button"
-          className="journal-type-btn"
-          onClick={() => setType((t) => (t === 'event' ? 'task' : t === 'task' ? 'note' : 'event'))}
-        >
-          {type === 'event' ? '○' : type === 'task' ? '•' : '–'}
-        </button>
-        <input autoFocus value={text} onChange={(e) => setText(e.target.value)} />
-      </div>
-      {type === 'event' && (
-        <input
-          placeholder="Descrição ou local (opcional)…"
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-          style={{ fontSize: 11, padding: '3px 6px' }}
-        />
-      )}
-      <div className="row tight" style={{ flexWrap: 'wrap' }}>
-        <input type="date" value={date} onChange={(e) => setDate(e.target.value)} style={{ width: 124, padding: '2px 5px', fontSize: 11 }} />
-        {type === 'event' && (
-          <>
-            <input type="time" value={time} onChange={(e) => setTime(e.target.value)} style={{ width: 84, padding: '2px 5px', fontSize: 11 }} />
-            {time && (
-              <input type="time" value={endTime} onChange={(e) => setEndTime(e.target.value)} style={{ width: 84, padding: '2px 5px', fontSize: 11 }} />
-            )}
-          </>
-        )}
-        <TopicSelect value={topicId} onChange={setTopicId} />
-      </div>
-      <div className="row tight" style={{ justifyContent: 'flex-end' }}>
-        <button type="button" className="ghost" onClick={onDone}>
-          Cancelar
-        </button>
-        <button type="submit" className="primary">
-          Salvar
-        </button>
-      </div>
-    </form>
   )
 }

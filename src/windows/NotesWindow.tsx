@@ -4,7 +4,15 @@ import { db } from '../db/db'
 import { onOpenNoteByTitle, toISODate, uid } from '../lib/date'
 import { CHECK_RE, renderMarkdown, renderSnippet } from '../lib/markdown'
 import { TopicSelect, useTopics } from '../components/topics'
+import RichNoteEditor, {
+  DEFAULT_RICH_ACTIVE,
+  RichFormatToolbar,
+  type RichActiveFormats,
+  type RichEditorHandle,
+  type RichFormatCmd,
+} from '../components/RichNoteEditor'
 import { inTopic, useTopicFilter } from '../topics/context'
+import { useFocus } from '../focus/FocusContext'
 import { IconClose } from './YouTubeIcons'
 import type { WindowProps } from './types'
 
@@ -78,16 +86,20 @@ function formatShortUpdated(ts: number): string {
 export default function NotesWindow({ win, setConfig }: WindowProps) {
   const noteId = (win.config?.noteId as string) ?? ''
   const global = useTopicFilter().topicId
+  const focus = useFocus()
   const filter = global || ((win.config?.topicId as string) ?? '')
   const showSidebarPref = win.config?.showSidebar !== false
   const [search, setSearch] = useState('')
   const [previewMode, setPreviewMode] = useState(true)
+  const [rawMdMode, setRawMdMode] = useState(false)
+  const [activeFmt, setActiveFmt] = useState<RichActiveFormats>(DEFAULT_RICH_ACTIVE)
   const [showTemplates, setShowTemplates] = useState(false)
   const [showPaperMenu, setShowPaperMenu] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const richRef = useRef<RichEditorHandle>(null)
   const { byId } = useTopics()
 
   const rawNotes = useLiveQuery(() => db.notes.toArray(), []) ?? []
@@ -183,6 +195,21 @@ export default function NotesWindow({ win, setConfig }: WindowProps) {
     showToastMsg(`"${itemText.slice(0, 28)}" enviado para Hoje`)
   }
 
+  function focusChecklistItem(itemText: string) {
+    const clean = itemText.trim()
+    if (!clean) return
+    const nextTopic = current?.topicId || filter || focus.state.topicId
+    const wasIdle = focus.state.status === 'idle'
+    focus.update({
+      mode: focus.state.mode === 'break' ? 'pomodoro' : focus.state.mode,
+      label: clean,
+      topicId: nextTopic,
+      taskId: '',
+    })
+    if (wasIdle) focus.start()
+    showToastMsg(wasIdle ? `Foco iniciado: "${clean.slice(0, 24)}"` : `Carregado no Foco: "${clean.slice(0, 22)}"`)
+  }
+
   async function openOrCreateWikiLink(targetTitle: string) {
     const clean = targetTitle.trim()
     if (!clean) return
@@ -248,6 +275,48 @@ export default function NotesWindow({ win, setConfig }: WindowProps) {
       ta.focus()
       ta.setSelectionRange(cursorPos, cursorPos)
     })
+  }
+
+  /** Aplica comando de formatação no editor visual ou no textarea Markdown. */
+  function execFormat(cmd: RichFormatCmd) {
+    if (!rawMdMode) {
+      richRef.current?.exec(cmd)
+      return
+    }
+    if (cmd === 'h1') applyFormat('# ', '', true)
+    else if (cmd === 'h2') applyFormat('## ', '', true)
+    else if (cmd === 'bold') applyFormat('**', '**', false)
+    else if (cmd === 'italic') applyFormat('*', '*', false)
+    else if (cmd === 'underline') applyFormat('<u>', '</u>', false)
+    else if (cmd === 'code') applyFormat('`', '`', false)
+    else if (cmd === 'ul') applyFormat('- ', '', true)
+    else if (cmd === 'check') applyFormat('- [ ] ', '', true)
+    else if (cmd === 'wikilink') applyFormat('[[', ']]', false)
+    else if (cmd === 'clear') {
+      const ta = textareaRef.current
+      if (!ta) return
+      const start = ta.selectionStart
+      const end = ta.selectionEnd
+      if (start === end) return
+      const clean = content
+        .slice(start, end)
+        .replace(/<\/?u>/gi, '')
+        .replace(/\*\*(.+?)\*\*/g, '$1')
+        .replace(/\*(.+?)\*/g, '$1')
+        .replace(/`(.+?)`/g, '$1')
+        .replace(/^#+\s+/gm, '')
+      const next = content.slice(0, start) + clean + content.slice(end)
+      setContent(next)
+      save({ content: next })
+    }
+  }
+
+  function insertEmojiText(emoji: string) {
+    if (!rawMdMode) {
+      richRef.current?.insertEmoji(emoji)
+      return
+    }
+    applyFormat(emoji, '', false)
   }
 
   async function copyMarkdown() {
@@ -552,34 +621,15 @@ export default function NotesWindow({ win, setConfig }: WindowProps) {
                 </button>
               </div>
 
-              {/* Barra de formatação rápida (no modo Editar) */}
+              {/* Barra de formatação unificada (compartilhada com o Calendário) */}
               {!previewMode && (
-                <div className="notes-fmt-bar">
-                  <button type="button" className="notes-fmt-btn" title="Título H1" onClick={() => applyFormat('# ', '', true)}>
-                    H1
-                  </button>
-                  <button type="button" className="notes-fmt-btn" title="Subtítulo H2" onClick={() => applyFormat('## ', '', true)}>
-                    H2
-                  </button>
-                  <button type="button" className="notes-fmt-btn" title="Negrito (**texto**)" onClick={() => applyFormat('**', '**')}>
-                    <strong>B</strong>
-                  </button>
-                  <button type="button" className="notes-fmt-btn" title="Itálico (*texto*)" onClick={() => applyFormat('*', '*')}>
-                    <em>I</em>
-                  </button>
-                  <button type="button" className="notes-fmt-btn" title="Código (`código`)" onClick={() => applyFormat('`', '`')}>
-                    {'</>'}
-                  </button>
-                  <button type="button" className="notes-fmt-btn" title="Lista (- item)" onClick={() => applyFormat('- ', '', true)}>
-                    • Lista
-                  </button>
-                  <button type="button" className="notes-fmt-btn" title="Checklist (- [ ] tarefa)" onClick={() => applyFormat('- [ ] ', '', true)}>
-                    ☑ Check
-                  </button>
-                  <button type="button" className="notes-fmt-btn" title="Link para outra nota ([[Nome]])" onClick={() => applyFormat('[[', ']]')}>
-                    [[Link]]
-                  </button>
-                </div>
+                <RichFormatToolbar
+                  active={activeFmt}
+                  onExec={execFormat}
+                  onInsertEmoji={insertEmojiText}
+                  rawMdMode={rawMdMode}
+                  onToggleRawMd={() => setRawMdMode((v) => !v)}
+                />
               )}
 
               {/* Checklist clicável com botão → Hoje (no modo Editar) */}
@@ -596,14 +646,24 @@ export default function NotesWindow({ win, setConfig }: WindowProps) {
                         <span className="yt-title">{item.text || '(item sem texto)'}</span>
                       </label>
                       {!item.checked && item.text.trim() && (
-                        <button
-                          type="button"
-                          className="chip yt-cat-pill md-send-today"
-                          title="Enviar tarefa para o Diário de hoje"
-                          onClick={() => void sendChecklistToToday(item.text)}
-                        >
-                          → Hoje
-                        </button>
+                        <span className="row tight">
+                          <button
+                            type="button"
+                            className="chip yt-cat-pill md-send-today"
+                            title="Iniciar Foco com este item"
+                            onClick={() => focusChecklistItem(item.text)}
+                          >
+                            ▶
+                          </button>
+                          <button
+                            type="button"
+                            className="chip yt-cat-pill md-send-today"
+                            title="Enviar tarefa para o Diário de hoje"
+                            onClick={() => void sendChecklistToToday(item.text)}
+                          >
+                            → Hoje
+                          </button>
+                        </span>
                       )}
                     </div>
                   ))}
@@ -625,6 +685,7 @@ export default function NotesWindow({ win, setConfig }: WindowProps) {
                       renderMarkdown(content, {
                         onToggleCheck: toggleChecklistLine,
                         onSendToToday: (txt) => void sendChecklistToToday(txt),
+                        onFocusItem: focusChecklistItem,
                         onOpenWikiLink: (t) => void openOrCreateWikiLink(t),
                         onOpenExternal: (u) => void openExternalUrl(u),
                       })
@@ -632,7 +693,7 @@ export default function NotesWindow({ win, setConfig }: WindowProps) {
                       <p className="muted small journal-empty">Nota vazia. Clique em Editar para começar.</p>
                     )}
                   </div>
-                ) : (
+                ) : rawMdMode ? (
                   <textarea
                     ref={textareaRef}
                     className={lightCls}
@@ -642,6 +703,21 @@ export default function NotesWindow({ win, setConfig }: WindowProps) {
                     onChange={(e) => {
                       setContent(e.target.value)
                       save({ content: e.target.value })
+                    }}
+                  />
+                ) : (
+                  <RichNoteEditor
+                    ref={richRef}
+                    noteId={current.id}
+                    markdown={content}
+                    className={lightCls}
+                    style={paperStyle}
+                    placeholder="Comece a escrever… (Ctrl+B negrito, Ctrl+I itálico, ou use os botões acima)"
+                    onActiveChange={setActiveFmt}
+                    onOpenWikiLink={(t) => void openOrCreateWikiLink(t)}
+                    onChange={(nextMd) => {
+                      setContent(nextMd)
+                      save({ content: nextMd })
                     }}
                   />
                 )

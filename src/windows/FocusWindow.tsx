@@ -49,6 +49,7 @@ export default function FocusWindow() {
     elapsed,
     remaining,
     lastFinishedId,
+    lastFinishedTask,
     update,
     start,
     pause,
@@ -91,6 +92,7 @@ export default function FocusWindow() {
   // Check-in pós-sessão
   const [checkinRating, setCheckinRating] = useState<FocusRating>('focused')
   const [checkinNote, setCheckinNote] = useState('')
+  const [checkinCompleteTask, setCheckinCompleteTask] = useState(false)
 
   // Registro manual (com hora de início e término)
   const [showManual, setShowManual] = useState(false)
@@ -142,9 +144,15 @@ export default function FocusWindow() {
   async function handleSaveCheckin(e: React.FormEvent) {
     e.preventDefault()
     if (!lastFinishedId) return
-    await saveCheckin(lastFinishedId, checkinRating, checkinNote)
+    await saveCheckin(
+      lastFinishedId,
+      checkinRating,
+      checkinNote,
+      checkinCompleteTask && lastFinishedTask ? lastFinishedTask.id : undefined,
+    )
     setCheckinNote('')
     setCheckinRating('focused')
+    setCheckinCompleteTask(false)
   }
 
   async function handleManualSubmit(e: React.FormEvent) {
@@ -560,6 +568,18 @@ export default function FocusWindow() {
               </button>
             ))}
           </div>
+          {lastFinishedTask && (
+            <label className="check-row small" style={{ marginTop: 2 }}>
+              <input
+                type="checkbox"
+                checked={checkinCompleteTask}
+                onChange={(e) => setCheckinCompleteTask(e.target.checked)}
+              />
+              <span>
+                Marcar <strong>“{lastFinishedTask.text}”</strong> como concluída (×)
+              </span>
+            </label>
+          )}
           <div className="row tight">
             <input
               placeholder="Nota curta opcional (ex.: terminei cap. 3)…"

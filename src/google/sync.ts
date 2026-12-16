@@ -1,5 +1,6 @@
 import { db, type Bullet } from '../db/db'
 import { addDays, toISODate, uid } from '../lib/date'
+import { runWithoutHistory } from '../lib/history'
 import { pendingDeletes, unqueueDelete } from './track'
 
 /**
@@ -15,8 +16,9 @@ import { pendingDeletes, unqueueDelete } from './track'
  * Só o título, o dia e o horário vão e voltam; tópico e "feito" ficam só no app.
  */
 
-const API = 'https://www.googleapis.com/calendar/v3/calendars/primary'
+const API_BASE = 'https://www.googleapis.com/calendar/v3'
 const STATE_KEY = 'bp-gcal'
+const CAL_PREFS_KEY = 'bp-gcal-cals'
 /** Eventos do app mais antigos que isto não são enviados ao Google. */
 const PAST_DAYS = 30
 
@@ -26,18 +28,70 @@ export interface GcalApi {
   fetch: typeof fetch
 }
 
+export interface GCalendarInfo {
+  id: string
+  summary: string
+  primary?: boolean
+  backgroundColor?: string
+  accessRole?: string
+}
+
+export interface GcalPrefs {
+  /** IDs das agendas do Google marcadas para sincronizar (sempre usa 'primary' para a principal). */
+  enabledIds: string[]
+  /** Vínculo opcional: calendarId → topicId do Bullet Point */
+  topicByCal: Record<string, string>
+  /** Cor de cada agenda do Google (backgroundColor) */
+  colorByCal?: Record<string, string>
+  /** Cache de agendas somente leitura (ex.: Aniversários / Feriados) para não tentar enviar edições */
+  readOnlyIds?: string[]
+}
+
+const SYNC_SCHEMA_VER = 4
+
 interface SyncState {
+  ver?: number
+  /** Legado (migrado para syncTokens['primary']) */
   syncToken?: string
+  syncTokens?: Record<string, string>
 }
 
 export interface GEvent {
   id: string
   status?: string
   summary?: string
+  location?: string
+  description?: string
+  hangoutLink?: string
+  conferenceData?: { entryPoints?: { entryPointType?: string; uri?: string }[] }
+  transparency?: 'opaque' | 'transparent'
+  reminders?: { useDefault?: boolean; overrides?: { method?: string; minutes?: number }[] }
+  attendees?: { email?: string; displayName?: string }[]
+  colorId?: string
+  recurringEventId?: string
   updated?: string
   start?: { date?: string; dateTime?: string }
   end?: { date?: string; dateTime?: string }
 }
+
+/** Paleta oficial de cores individuais de eventos do Google Calendar (colorId "1".."11"). */
+const GOOGLE_EVENT_COLORS: Record<string, string> = {
+  '1': '#7986cb', // Lavanda
+  '2': '#33b679', // Sálvia
+  '3': '#8e24aa', // Uva
+  '4': '#e67c73', // Flamingo
+  '5': '#f6bf26', // Banana
+  '6': '#f4511e', // Tangerina
+  '7': '#039be5', // Pavão
+  '8': '#616161', // Grafite
+  '9': '#3f51b5', // Mirtilo
+  '10': '#0b8043', // Manjericão
+  '11': '#d50000', // Tomate
+}
+
+const HEX_TO_GOOGLE_COLOR_ID: Record<string, string> = Object.fromEntries(
+  Object.entries(GOOGLE_EVENT_COLORS).map(([id, hex]) => [hex.toLowerCase(), id]),
+)
 
 export class GoogleError extends Error {
   readonly status: number
@@ -49,27 +103,68 @@ export class GoogleError extends Error {
 
 function loadState(): SyncState {
   try {
-    return JSON.parse(localStorage.getItem(STATE_KEY) ?? '{}') as SyncState
+    const raw = JSON.parse(localStorage.getItem(STATE_KEY) ?? '{}') as SyncState
+    if (raw.ver !== SYNC_SCHEMA_VER) return { ver: SYNC_SCHEMA_VER, syncTokens: {} }
+    const syncTokens: Record<string, string> = { ...(raw.syncTokens ?? {}) }
+    if (raw.syncToken && !syncTokens.primary) syncTokens.primary = raw.syncToken
+    return { ver: SYNC_SCHEMA_VER, syncTokens }
   } catch {
-    return {}
+    return { ver: SYNC_SCHEMA_VER, syncTokens: {} }
   }
 }
-const saveState = (s: SyncState) => localStorage.setItem(STATE_KEY, JSON.stringify(s))
+const saveState = (s: SyncState) =>
+  localStorage.setItem(STATE_KEY, JSON.stringify({ ver: SYNC_SCHEMA_VER, syncTokens: s.syncTokens ?? {} }))
 
-/** Esquece o ponto da última sincronização: a próxima relê a agenda toda. */
-export function resetSyncState() {
-  localStorage.removeItem(STATE_KEY)
+export function loadCalendarPrefs(): GcalPrefs {
+  try {
+    const raw = JSON.parse(localStorage.getItem(CAL_PREFS_KEY) ?? '{}') as Partial<GcalPrefs>
+    const enabledIds = Array.isArray(raw.enabledIds) && raw.enabledIds.length > 0 ? raw.enabledIds : ['primary']
+    return {
+      enabledIds,
+      topicByCal: raw.topicByCal ?? {},
+      colorByCal: raw.colorByCal ?? {},
+      readOnlyIds: raw.readOnlyIds ?? [],
+    }
+  } catch {
+    return { enabledIds: ['primary'], topicByCal: {}, colorByCal: {}, readOnlyIds: [] }
+  }
+}
+
+export function saveCalendarPrefs(prefs: GcalPrefs) {
+  localStorage.setItem(CAL_PREFS_KEY, JSON.stringify(prefs))
+}
+
+/** Esquece o ponto da última sincronização: a próxima relê as agendas selecionadas. */
+export function resetSyncState(calId?: string) {
+  if (!calId) {
+    localStorage.removeItem(STATE_KEY)
+    return
+  }
+  const st = loadState()
+  if (st.syncTokens) delete st.syncTokens[calId]
+  saveState(st)
+}
+
+/** Remove localmente os eventos trazidos de uma agenda desmarcada (sem apagar no Google). */
+export async function purgeLocalCalendarEvents(calId: string) {
+  const prefix = `${calId}::`
+  await db.bullets
+    .filter((b) => b.gcalCalendarId === calId || (calId !== 'primary' && !!b.gcalId?.startsWith(prefix)))
+    .delete()
+  resetSyncState(calId)
 }
 
 async function call<T>(api: GcalApi, method: string, path: string, body?: unknown): Promise<T | null> {
+  const url = path.startsWith('http') ? path : `${API_BASE}${path}`
   const send = async (force: boolean) =>
-    api.fetch(path.startsWith('http') ? path : API + path, {
+    api.fetch(url, {
       method,
       headers: {
         Authorization: `Bearer ${await api.token(force)}`,
         ...(body ? { 'Content-Type': 'application/json' } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
+      signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(20_000) : undefined,
     })
   let res = await send(false)
   if (res.status === 401) res = await send(true)
@@ -86,35 +181,144 @@ async function call<T>(api: GcalApi, method: string, path: string, body?: unknow
   return (await res.json()) as T
 }
 
+/** Lista todas as agendas visíveis da conta Google (principal + secundárias + compartilhadas). */
+export async function fetchCalendarList(api: GcalApi): Promise<GCalendarInfo[]> {
+  const page = await call<{
+    items?: {
+      id: string
+      summary?: string
+      summaryOverride?: string
+      primary?: boolean
+      backgroundColor?: string
+      accessRole?: string
+      hidden?: boolean
+    }[]
+  }>(api, 'GET', '/users/me/calendarList?minAccessRole=reader')
+  const items = (page?.items ?? [])
+    .filter((c) => !c.hidden)
+    .map<GCalendarInfo>((c) => ({
+      id: c.primary ? 'primary' : c.id,
+      summary: (c.summaryOverride || c.summary || c.id).trim(),
+      primary: !!c.primary,
+      backgroundColor: c.backgroundColor,
+      accessRole: c.accessRole,
+    }))
+    .sort((a, b) => (a.primary ? -1 : b.primary ? 1 : a.summary.localeCompare(b.summary, 'pt-BR')))
+
+  // Atualiza cache de agendas somente leitura e cores das agendas
+  const prefs = loadCalendarPrefs()
+  const readOnlyIds = items
+    .filter((c) => c.accessRole !== 'owner' && c.accessRole !== 'writer')
+    .map((c) => c.id)
+  const colorByCal: Record<string, string> = { ...(prefs.colorByCal ?? {}) }
+  for (const c of items) {
+    if (c.backgroundColor) colorByCal[c.id] = c.backgroundColor
+  }
+  saveCalendarPrefs({ ...prefs, readOnlyIds, colorByCal })
+  return items
+}
+
 // ---------- conversão ----------
 
 const pad = (n: number) => String(n).padStart(2, '0')
 const hhmm = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`
 
-/** Evento do Google → campos do bullet. */
-export function fromGoogle(ev: GEvent): Pick<Bullet, 'date' | 'time' | 'endTime' | 'text'> {
+function cleanDescription(raw?: string): string | undefined {
+  const desc = raw
+    ?.replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/[ \t]+/g, ' ')
+    .trim()
+  return desc ? desc.slice(0, 800) : undefined
+}
+
+/** Evento do Google → campos completos do bullet (local, descrição, Meet, convidados, cor e meia-noite). */
+export function fromGoogle(
+  ev: GEvent,
+  calColor?: string,
+): Pick<
+  Bullet,
+  | 'date'
+  | 'time'
+  | 'endTime'
+  | 'endDate'
+  | 'text'
+  | 'location'
+  | 'description'
+  | 'meetLink'
+  | 'busy'
+  | 'reminderMin'
+  | 'attendees'
+  | 'color'
+  | 'seriesId'
+> {
   const text = ev.summary?.trim() || '(sem título)'
+  const location = ev.location?.trim() || undefined
+  const description = cleanDescription(ev.description)
+  const meetLink =
+    ev.hangoutLink?.trim() ||
+    ev.conferenceData?.entryPoints?.find((ep) => ep.entryPointType === 'video' && ep.uri)?.uri?.trim() ||
+    undefined
+  const busy = ev.transparency === 'transparent' ? false : true
+  const reminderMin = ev.reminders?.overrides?.[0]?.minutes
+  const attendees = ev.attendees
+    ?.map((a) => (a.displayName || a.email || '').trim())
+    .filter(Boolean)
+  const color = (ev.colorId && GOOGLE_EVENT_COLORS[ev.colorId]) || calColor || undefined
+  const extra = {
+    text,
+    location,
+    description,
+    meetLink,
+    busy,
+    reminderMin: typeof reminderMin === 'number' ? reminderMin : undefined,
+    attendees: attendees && attendees.length > 0 ? attendees : undefined,
+    color,
+    seriesId: ev.recurringEventId || undefined,
+  }
   if (ev.start?.dateTime) {
     const start = new Date(ev.start.dateTime)
     const end = ev.end?.dateTime ? new Date(ev.end.dateTime) : undefined
     const date = toISODate(start)
-    return { date, time: hhmm(start), endTime: end && toISODate(end) === date ? hhmm(end) : undefined, text }
+    if (end) {
+      const endIso = toISODate(end)
+      const endClock = hhmm(end)
+      if (endIso === date) {
+        return { date, time: hhmm(start), endTime: endClock, endDate: undefined, ...extra }
+      }
+      if (endIso > date) {
+        if (endClock === '00:00' && endIso === addDays(date, 1)) {
+          return { date, time: hhmm(start), endTime: '23:59', endDate: undefined, ...extra }
+        }
+        return { date, time: hhmm(start), endTime: endClock, endDate: endIso, ...extra }
+      }
+    }
+    return { date, time: hhmm(start), endTime: undefined, endDate: undefined, ...extra }
   }
-  return { date: ev.start?.date ?? toISODate(), time: undefined, endTime: undefined, text }
+  return { date: ev.start?.date ?? toISODate(), time: undefined, endTime: undefined, endDate: undefined, ...extra }
 }
 
-/** Bullet → corpo do evento no Google (com null para apagar o formato antigo ao trocar dia inteiro ↔ horário). */
+/** Bullet → corpo do evento no Google (preservando local, descrição, cor e disponibilidade). */
 export function toGoogle(b: Bullet) {
+  const colorId = b.color ? HEX_TO_GOOGLE_COLOR_ID[b.color.toLowerCase()] : undefined
+  const common = {
+    summary: b.text,
+    ...(b.location !== undefined ? { location: b.location || '' } : {}),
+    ...(b.description !== undefined ? { description: b.description || '' } : {}),
+    ...(b.busy === false ? { transparency: 'transparent' } : b.busy === true ? { transparency: 'opaque' } : {}),
+    ...(colorId ? { colorId } : {}),
+  }
   if (!b.time) {
+    const endDay = b.endDate && b.endDate >= b.date ? addDays(b.endDate, 1) : addDays(b.date, 1)
     return {
-      summary: b.text,
+      ...common,
       start: { date: b.date, dateTime: null, timeZone: null },
-      end: { date: addDays(b.date, 1), dateTime: null, timeZone: null },
+      end: { date: endDay, dateTime: null, timeZone: null },
     }
   }
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
-  let endDate = b.date
-  let end = b.endTime && b.endTime > b.time ? b.endTime : undefined
+  let endDate = b.endDate && b.endDate > b.date ? b.endDate : b.date
+  let end = b.endTime && (endDate > b.date || b.endTime > b.time) ? b.endTime : undefined
   if (!end) {
     // Sem fim: 1 hora de duração.
     const [h, m] = b.time.split(':').map(Number)
@@ -123,7 +327,7 @@ export function toGoogle(b: Bullet) {
     if (d.getDate() !== 1) endDate = addDays(b.date, 1)
   }
   return {
-    summary: b.text,
+    ...common,
     start: { dateTime: `${b.date}T${b.time}:00`, timeZone, date: null },
     end: { dateTime: `${endDate}T${end}:00`, timeZone, date: null },
   }
@@ -131,12 +335,30 @@ export function toGoogle(b: Bullet) {
 
 // ---------- 1. trazer do Google ----------
 
-async function pull(api: GcalApi): Promise<number> {
+function makeLocalGcalId(calId: string, eventId: string): string {
+  return calId === 'primary' ? eventId : `${calId}::${eventId}`
+}
+
+function splitLocalGcalId(storedId: string, fallbackCalId?: string): { calId: string; eventId: string } {
+  const sep = storedId.indexOf('::')
+  if (sep > 0) {
+    return { calId: storedId.slice(0, sep), eventId: storedId.slice(sep + 2) }
+  }
+  return { calId: fallbackCalId || 'primary', eventId: storedId }
+}
+
+async function pullCalendar(
+  api: GcalApi,
+  calId: string,
+  defaultTopicId?: string,
+  calColor?: string,
+): Promise<number> {
   const state = loadState()
   const items: GEvent[] = []
-  let syncToken = state.syncToken
+  let syncToken = state.syncTokens?.[calId]
   let pageToken: string | undefined
   let nextSyncToken: string | undefined
+  const calPath = `/calendars/${encodeURIComponent(calId)}`
 
   for (;;) {
     const q = new URLSearchParams({ singleEvents: 'true', maxResults: '250', showDeleted: 'true' })
@@ -149,7 +371,7 @@ async function pull(api: GcalApi): Promise<number> {
 
     let page: { items?: GEvent[]; nextPageToken?: string; nextSyncToken?: string } | null
     try {
-      page = await call(api, 'GET', `/events?${q}`)
+      page = await call(api, 'GET', `${calPath}/events?${q}`)
     } catch (e) {
       // 410: o ponto de sincronização venceu → recomeça com a leitura completa.
       if (e instanceof GoogleError && e.status === 410 && syncToken) {
@@ -168,13 +390,39 @@ async function pull(api: GcalApi): Promise<number> {
     }
   }
 
-  for (const ev of items) await applyRemote(ev)
-  saveState({ ...state, syncToken: nextSyncToken })
+  for (const ev of items) await applyRemote(ev, calId, defaultTopicId, calColor)
+  const latest = loadState()
+  saveState({ syncTokens: { ...(latest.syncTokens ?? {}), ...(nextSyncToken ? { [calId]: nextSyncToken } : {}) } })
   return items.length
 }
 
-async function applyRemote(ev: GEvent) {
-  const local = await db.bullets.where('gcalId').equals(ev.id).first()
+async function pull(api: GcalApi): Promise<number> {
+  let prefs = loadCalendarPrefs()
+  // Garante cores atualizadas das agendas se ainda não foram carregadas
+  if (!prefs.colorByCal || Object.keys(prefs.colorByCal).length === 0) {
+    try {
+      await fetchCalendarList(api)
+      prefs = loadCalendarPrefs()
+    } catch {
+      /* escopo antigo sem calendarlist: segue só com primary */
+    }
+  }
+  let total = 0
+  for (const calId of prefs.enabledIds) {
+    try {
+      total += await pullCalendar(api, calId, prefs.topicByCal[calId] || undefined, prefs.colorByCal?.[calId])
+    } catch (e) {
+      // Se uma agenda secundária sumiu (404), não bloqueia as outras
+      if (calId !== 'primary' && e instanceof GoogleError && e.status === 404) continue
+      throw e
+    }
+  }
+  return total
+}
+
+async function applyRemote(ev: GEvent, calId: string, defaultTopicId?: string, calColor?: string) {
+  const storedId = makeLocalGcalId(calId, ev.id)
+  const local = await db.bullets.where('gcalId').equals(storedId).first()
   const remoteTime = ev.updated ? Date.parse(ev.updated) : Date.now()
   // Mudou aqui depois de mudar lá: a versão daqui ganha (vai no envio).
   const localWins = local?.gcalDirty && (local.updatedAt ?? 0) > remoteTime
@@ -182,15 +430,22 @@ async function applyRemote(ev: GEvent) {
   if (ev.status === 'cancelled') {
     if (local && !localWins) {
       await db.bullets.delete(local.id)
-      unqueueDelete(ev.id) // já foi excluído lá
+      unqueueDelete(storedId) // já foi excluído lá
     }
     return
   }
   if (localWins) return
 
-  const fields = fromGoogle(ev)
+  const fields = fromGoogle(ev, calColor)
   if (local) {
-    await db.bullets.update(local.id, { ...fields, updatedAt: remoteTime, gcalDirty: false, gcalSync: uid() })
+    await db.bullets.update(local.id, {
+      ...fields,
+      gcalCalendarId: calId,
+      ...(defaultTopicId && !local.topicId ? { topicId: defaultTopicId } : {}),
+      updatedAt: remoteTime,
+      gcalDirty: false,
+      gcalSync: uid(),
+    })
   } else {
     await db.bullets.add({
       id: uid(),
@@ -198,7 +453,9 @@ async function applyRemote(ev: GEvent) {
       status: 'open',
       createdAt: Date.now(),
       ...fields,
-      gcalId: ev.id,
+      topicId: defaultTopicId || undefined,
+      gcalId: storedId,
+      gcalCalendarId: calId,
       updatedAt: remoteTime,
       gcalDirty: false,
     })
@@ -210,45 +467,66 @@ async function applyRemote(ev: GEvent) {
 const gone = (e: unknown) => e instanceof GoogleError && (e.status === 404 || e.status === 410)
 
 async function push(api: GcalApi): Promise<number> {
+  const prefs = loadCalendarPrefs()
+  const readOnly = new Set(prefs.readOnlyIds ?? [])
   let sent = 0
-  for (const id of pendingDeletes()) {
-    try {
-      await call(api, 'DELETE', `/events/${encodeURIComponent(id)}`)
-    } catch (e) {
-      if (!gone(e)) throw e
+
+  for (const storedId of pendingDeletes()) {
+    const { calId, eventId } = splitLocalGcalId(storedId)
+    if (!readOnly.has(calId)) {
+      try {
+        await call(api, 'DELETE', `/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(eventId)}`)
+      } catch (e) {
+        if (!gone(e)) throw e
+      }
+      sent++
     }
-    unqueueDelete(id)
-    sent++
+    unqueueDelete(storedId)
   }
 
   const oldest = addDays(toISODate(), -PAST_DAYS)
   const dirty = await db.bullets.filter((b) => !!b.gcalDirty).toArray()
   for (const b of dirty) {
-    let gcalId = b.gcalId
+    let storedGcalId = b.gcalId
+    const targetCalId = b.gcalCalendarId || (storedGcalId ? splitLocalGcalId(storedGcalId).calId : 'primary')
+    if (readOnly.has(targetCalId)) {
+      // Agenda somente leitura no Google: apenas limpa a flag local
+      await db.bullets.update(b.id, { gcalDirty: false, gcalSync: uid() })
+      continue
+    }
+    const calPath = `/calendars/${encodeURIComponent(targetCalId)}`
+
     if (b.type !== 'event') {
       // Deixou de ser evento: sai da agenda.
-      if (gcalId) {
+      if (storedGcalId) {
+        const { eventId } = splitLocalGcalId(storedGcalId, targetCalId)
         try {
-          await call(api, 'DELETE', `/events/${encodeURIComponent(gcalId)}`)
+          await call(api, 'DELETE', `${calPath}/events/${encodeURIComponent(eventId)}`)
         } catch (e) {
           if (!gone(e)) throw e
         }
-        gcalId = undefined
+        storedGcalId = undefined
         sent++
       }
-    } else if (gcalId || b.date >= oldest) {
+    } else if (storedGcalId || b.date >= oldest) {
       const body = toGoogle(b)
       let res: GEvent | null = null
-      if (gcalId) {
+      if (storedGcalId) {
+        const { eventId } = splitLocalGcalId(storedGcalId, targetCalId)
         try {
-          res = await call<GEvent>(api, 'PATCH', `/events/${encodeURIComponent(gcalId)}`, body)
+          res = await call<GEvent>(api, 'PATCH', `${calPath}/events/${encodeURIComponent(eventId)}`, body)
         } catch (e) {
           if (!gone(e)) throw e // excluído lá enquanto mudava aqui: cria de novo
         }
       }
       // Ao criar, os null (que servem para apagar campos ao editar) ficam de fora.
-      res ??= await call<GEvent>(api, 'POST', '/events', JSON.parse(JSON.stringify(body, (_k, v: unknown) => v ?? undefined)))
-      gcalId = res?.id ?? gcalId
+      res ??= await call<GEvent>(
+        api,
+        'POST',
+        `${calPath}/events`,
+        JSON.parse(JSON.stringify(body, (_k, v: unknown) => v ?? undefined)),
+      )
+      if (res?.id) storedGcalId = makeLocalGcalId(targetCalId, res.id)
       sent++
     }
     // Só limpa a marca se ninguém mexeu no bullet durante o envio.
@@ -256,7 +534,12 @@ async function push(api: GcalApi): Promise<number> {
       const cur = await db.bullets.get(b.id)
       if (!cur) return
       const unchanged = cur.updatedAt === b.updatedAt
-      await db.bullets.update(b.id, { gcalId, gcalDirty: !unchanged, gcalSync: uid() })
+      await db.bullets.update(b.id, {
+        gcalId: storedGcalId,
+        gcalCalendarId: storedGcalId ? targetCalId : undefined,
+        gcalDirty: !unchanged,
+        gcalSync: uid(),
+      })
     })
   }
   return sent
@@ -273,7 +556,7 @@ export interface SyncResult {
 
 /** Uma rodada de sincronização (se já houver uma rodando, espera por ela). */
 export function syncOnce(api: GcalApi): Promise<SyncResult> {
-  running ??= (async () => {
+  running ??= runWithoutHistory(async () => {
     try {
       const received = await pull(api)
       const sent = await push(api)
@@ -281,7 +564,7 @@ export function syncOnce(api: GcalApi): Promise<SyncResult> {
     } finally {
       running = null
     }
-  })()
+  })
   return running
 }
 

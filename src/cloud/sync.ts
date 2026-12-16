@@ -1,4 +1,5 @@
 import { db, TABLES, type Bullet, type HabitLog, type TableName } from '../db/db'
+import { runWithoutHistory } from '../lib/history'
 import { queueDelete, triggerGoogleSync, withoutTracking } from '../google/track'
 import {
   clearDeleteIfUnchanged,
@@ -311,7 +312,7 @@ export interface CloudSyncResult {
 
 /** Uma rodada de sincronização (se já houver uma rodando, aguarda). */
 export function syncCloudOnce(api: CloudApi): Promise<CloudSyncResult> {
-  running ??= (async () => {
+  running ??= runWithoutHistory(async () => {
     try {
       const { received } = await pull(api)
       const sent = await push(api)
@@ -319,7 +320,7 @@ export function syncCloudOnce(api: CloudApi): Promise<CloudSyncResult> {
     } finally {
       running = null
     }
-  })()
+  })
   return running
 }
 
@@ -338,7 +339,7 @@ export async function initialCloudSync(api: CloudApi): Promise<CloudSyncResult> 
   const localWorkspacesBefore = await db.workspaces.toArray()
 
   resetCloudSyncState()
-  const { received, pulledWorkspaces } = await pull(api)
+  const { received, pulledWorkspaces } = await runWithoutHistory(() => pull(api))
 
   if (!hasLocalContent && pulledWorkspaces.size > 0) {
     await withoutCloudTracking(async () => {
