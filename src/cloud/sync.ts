@@ -102,6 +102,7 @@ async function call<T>(
         ...extraHeaders,
       },
       body: body ? JSON.stringify(body) : undefined,
+      signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(20_000) : undefined,
     })
 
   let res = await send(false)

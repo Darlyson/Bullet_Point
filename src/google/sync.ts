@@ -1,7 +1,8 @@
 import { db, type Bullet } from '../db/db'
 import { addDays, toISODate, uid } from '../lib/date'
 import { runWithoutHistory } from '../lib/history'
-import { pendingDeletes, unqueueDelete } from './track'
+import { clearDeletesForCalendar, pendingDeletes, unqueueDelete, withoutTracking } from './track'
+import { withoutCloudTracking } from '../cloud/track'
 
 /**
  * Sincronização em mão dupla entre os eventos (○) do diário e a agenda
@@ -145,14 +146,49 @@ export function resetSyncState(calId?: string) {
   saveState(st)
 }
 
-/** Remove localmente os eventos trazidos de uma agenda desmarcada (sem apagar no Google). */
+/** Remove localmente os eventos trazidos de uma agenda desmarcada (sem apagar no Google, nem na Nuvem, nem na Lixeira). */
 export async function purgeLocalCalendarEvents(calId: string) {
   const prefix = `${calId}::`
-  await db.bullets
-    .filter((b) => b.gcalCalendarId === calId || (calId !== 'primary' && !!b.gcalId?.startsWith(prefix)))
-    .delete()
+  clearDeletesForCalendar(calId)
+  await withoutTracking(() =>
+    withoutCloudTracking(() =>
+      runWithoutHistory(async () => {
+        const ids = (
+          await db.bullets
+            .filter((b) => b.gcalCalendarId === calId || (calId !== 'primary' && !!b.gcalId?.startsWith(prefix)))
+            .toArray()
+        ).map((b) => b.id)
+        if (ids.length > 0) await db.bullets.bulkDelete(ids)
+      }),
+    ),
+  )
   resetSyncState(calId)
 }
+
+/** Atualiza localmente o tópico padrão dos eventos já importados de uma agenda (1 transação rápida, sem re-baixar do Google). */
+export async function retagLocalCalendarEvents(calId: string, topicId: string) {
+  const prefix = `${calId}::`
+  const nextTopic = topicId || undefined
+  await withoutTracking(() =>
+    runWithoutHistory(async () => {
+      await db.transaction('rw', db.bullets, async () => {
+        const list = await db.bullets
+          .filter((b) => b.gcalCalendarId === calId || (calId !== 'primary' && !!b.gcalId?.startsWith(prefix)))
+          .toArray()
+        if (list.length === 0) return
+        const updates = list.map((b) => ({
+          ...b,
+          topicId: nextTopic,
+          gcalSync: uid(),
+        }))
+        await db.bullets.bulkPut(updates)
+      })
+    }),
+  )
+}
+
+const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504])
+const sleep = (ms: number) => new Promise((r) => window.setTimeout(r, ms))
 
 async function call<T>(api: GcalApi, method: string, path: string, body?: unknown): Promise<T | null> {
   const url = path.startsWith('http') ? path : `${API_BASE}${path}`
@@ -166,8 +202,16 @@ async function call<T>(api: GcalApi, method: string, path: string, body?: unknow
       body: body ? JSON.stringify(body) : undefined,
       signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(20_000) : undefined,
     })
-  let res = await send(false)
-  if (res.status === 401) res = await send(true)
+
+  // Padrão oficial Google APIs: backoff exponencial curto em 429 / 5xx (máx. 3 tentativas)
+  let res: Response | null = null
+  for (let attempt = 0; attempt < 3; attempt++) {
+    res = await send(false)
+    if (res.status === 401) res = await send(true)
+    if (!RETRYABLE_STATUS.has(res.status) || attempt === 2) break
+    await sleep(400 * Math.pow(2, attempt) + Math.floor(Math.random() * 200))
+  }
+  if (!res) throw new GoogleError('Sem resposta do Google Agenda', 0)
   if (res.status === 204) return null
   if (!res.ok) {
     let msg = `${res.status}`
@@ -347,6 +391,8 @@ function splitLocalGcalId(storedId: string, fallbackCalId?: string): { calId: st
   return { calId: fallbackCalId || 'primary', eventId: storedId }
 }
 
+const MAX_SYNC_PAGES = 25
+
 async function pullCalendar(
   api: GcalApi,
   calId: string,
@@ -358,12 +404,15 @@ async function pullCalendar(
   let syncToken = state.syncTokens?.[calId]
   let pageToken: string | undefined
   let nextSyncToken: string | undefined
+  let retriedFull = false
   const calPath = `/calendars/${encodeURIComponent(calId)}`
 
-  for (;;) {
+  for (let pageCount = 0; pageCount < MAX_SYNC_PAGES; pageCount++) {
+    // Padrão oficial Google Calendar API: nunca misturar timeMin/timeMax quando syncToken estiver presente
     const q = new URLSearchParams({ singleEvents: 'true', maxResults: '250', showDeleted: 'true' })
-    if (syncToken) q.set('syncToken', syncToken)
-    else {
+    if (syncToken) {
+      q.set('syncToken', syncToken)
+    } else {
       q.set('timeMin', new Date(addDays(toISODate(), -PAST_DAYS) + 'T00:00:00').toISOString())
       q.set('timeMax', new Date(addDays(toISODate(), 365) + 'T00:00:00').toISOString())
     }
@@ -373,11 +422,13 @@ async function pullCalendar(
     try {
       page = await call(api, 'GET', `${calPath}/events?${q}`)
     } catch (e) {
-      // 410: o ponto de sincronização venceu → recomeça com a leitura completa.
-      if (e instanceof GoogleError && e.status === 410 && syncToken) {
+      // 410 Gone (fullSyncRequired): limpa token expirado e recomeça full sync uma única vez
+      if (e instanceof GoogleError && e.status === 410 && syncToken && !retriedFull) {
+        retriedFull = true
         syncToken = undefined
         pageToken = undefined
         items.length = 0
+        resetSyncState(calId)
         continue
       }
       throw e
@@ -390,9 +441,11 @@ async function pullCalendar(
     }
   }
 
-  for (const ev of items) await applyRemote(ev, calId, defaultTopicId, calColor)
+  await applyRemoteBatch(items, calId, defaultTopicId, calColor)
   const latest = loadState()
-  saveState({ syncTokens: { ...(latest.syncTokens ?? {}), ...(nextSyncToken ? { [calId]: nextSyncToken } : {}) } })
+  if (nextSyncToken) {
+    saveState({ syncTokens: { ...(latest.syncTokens ?? {}), [calId]: nextSyncToken } })
+  }
   return items.length
 }
 
@@ -412,54 +465,87 @@ async function pull(api: GcalApi): Promise<number> {
     try {
       total += await pullCalendar(api, calId, prefs.topicByCal[calId] || undefined, prefs.colorByCal?.[calId])
     } catch (e) {
-      // Se uma agenda secundária sumiu (404), não bloqueia as outras
-      if (calId !== 'primary' && e instanceof GoogleError && e.status === 404) continue
+      // Se uma agenda secundária sumiu (404) ou perdeu acesso (403), não bloqueia as outras
+      if (calId !== 'primary' && e instanceof GoogleError && (e.status === 404 || e.status === 403)) continue
       throw e
     }
   }
   return total
 }
 
-async function applyRemote(ev: GEvent, calId: string, defaultTopicId?: string, calColor?: string) {
-  const storedId = makeLocalGcalId(calId, ev.id)
-  const local = await db.bullets.where('gcalId').equals(storedId).first()
-  const remoteTime = ev.updated ? Date.parse(ev.updated) : Date.now()
-  // Mudou aqui depois de mudar lá: a versão daqui ganha (vai no envio).
-  const localWins = local?.gcalDirty && (local.updatedAt ?? 0) > remoteTime
+/** Aplica todos os eventos de uma agenda em 1 única transação IndexedDB (rápido e sem travar a UI). */
+async function applyRemoteBatch(items: GEvent[], calId: string, defaultTopicId?: string, calColor?: string) {
+  if (items.length === 0) return
+  const prefix = `${calId}::`
+  const syncStamp = uid()
 
-  if (ev.status === 'cancelled') {
-    if (local && !localWins) {
-      await db.bullets.delete(local.id)
-      unqueueDelete(storedId) // já foi excluído lá
-    }
-    return
-  }
-  if (localWins) return
+  await withoutTracking(() =>
+    db.transaction('rw', db.bullets, async () => {
+      const existing = await db.bullets
+        .filter((b) => !!b.gcalId && (b.gcalCalendarId === calId || (calId === 'primary' ? !b.gcalId.includes('::') : b.gcalId.startsWith(prefix))))
+        .toArray()
+      const byGcalId = new Map<string, Bullet>()
+      for (const b of existing) {
+        if (b.gcalId) byGcalId.set(b.gcalId, b)
+      }
 
-  const fields = fromGoogle(ev, calColor)
-  if (local) {
-    await db.bullets.update(local.id, {
-      ...fields,
-      gcalCalendarId: calId,
-      ...(defaultTopicId && !local.topicId ? { topicId: defaultTopicId } : {}),
-      updatedAt: remoteTime,
-      gcalDirty: false,
-      gcalSync: uid(),
-    })
-  } else {
-    await db.bullets.add({
-      id: uid(),
-      type: 'event',
-      status: 'open',
-      createdAt: Date.now(),
-      ...fields,
-      topicId: defaultTopicId || undefined,
-      gcalId: storedId,
-      gcalCalendarId: calId,
-      updatedAt: remoteTime,
-      gcalDirty: false,
-    })
-  }
+      const toPut: Bullet[] = []
+      const toDeleteIds: string[] = []
+      const nowBase = Date.now()
+      let addedIdx = 0
+
+      for (const ev of items) {
+        const storedId = makeLocalGcalId(calId, ev.id)
+        const local = byGcalId.get(storedId)
+        const remoteTime = ev.updated ? Date.parse(ev.updated) : nowBase
+        const localWins = local?.gcalDirty && (local.updatedAt ?? 0) > remoteTime
+
+        if (ev.status === 'cancelled') {
+          if (local && !localWins) {
+            toDeleteIds.push(local.id)
+            byGcalId.delete(storedId)
+            unqueueDelete(storedId)
+          }
+          continue
+        }
+        if (localWins) continue
+
+        const fields = fromGoogle(ev, calColor)
+        if (local) {
+          const updated: Bullet = {
+            ...local,
+            ...fields,
+            gcalCalendarId: calId,
+            ...(defaultTopicId && !local.topicId ? { topicId: defaultTopicId } : {}),
+            updatedAt: remoteTime,
+            gcalDirty: false,
+            gcalSync: syncStamp,
+          }
+          byGcalId.set(storedId, updated)
+          toPut.push(updated)
+        } else {
+          const created: Bullet = {
+            id: uid(),
+            type: 'event',
+            status: 'open',
+            createdAt: nowBase + addedIdx++,
+            ...fields,
+            topicId: defaultTopicId || undefined,
+            gcalId: storedId,
+            gcalCalendarId: calId,
+            updatedAt: remoteTime,
+            gcalDirty: false,
+            gcalSync: syncStamp,
+          }
+          byGcalId.set(storedId, created)
+          toPut.push(created)
+        }
+      }
+
+      if (toDeleteIds.length > 0) await db.bullets.bulkDelete(toDeleteIds)
+      if (toPut.length > 0) await db.bullets.bulkPut(toPut)
+    }),
+  )
 }
 
 // ---------- 2. enviar ao Google ----------
@@ -548,20 +634,31 @@ async function push(api: GcalApi): Promise<number> {
 // ---------- rodada completa ----------
 
 let running: Promise<SyncResult> | null = null
+let rerunRequested = false
 
 export interface SyncResult {
   received: number
   sent: number
 }
 
-/** Uma rodada de sincronização (se já houver uma rodando, espera por ela). */
+/** Uma rodada de sincronização (se já houver uma rodando e outra for pedida, enfileira 1 re-rodada limpa ao terminar). */
 export function syncOnce(api: GcalApi): Promise<SyncResult> {
-  running ??= runWithoutHistory(async () => {
+  if (running) {
+    rerunRequested = true
+    return running
+  }
+  running = runWithoutHistory(async () => {
+    let totalReceived = 0
+    let totalSent = 0
     try {
-      const received = await pull(api)
-      const sent = await push(api)
-      return { received, sent }
+      do {
+        rerunRequested = false
+        totalReceived += await pull(api)
+        totalSent += await push(api)
+      } while (rerunRequested)
+      return { received: totalReceived, sent: totalSent }
     } finally {
+      rerunRequested = false
       running = null
     }
   })

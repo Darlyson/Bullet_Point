@@ -15,6 +15,7 @@ import {
   markExistingEvents,
   purgeLocalCalendarEvents,
   resetSyncState,
+  retagLocalCalendarEvents,
   saveCalendarPrefs,
   syncOnce,
   type GcalApi,
@@ -267,5 +268,6 @@ export async function setGoogleCalendarTopic(calId: string, topicId: string): Pr
   else delete topicByCal[calId]
   const next: GcalPrefs = { ...cur, topicByCal }
   saveCalendarPrefs(next)
+  await retagLocalCalendarEvents(calId, topicId)
   return next
 }

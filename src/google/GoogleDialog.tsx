@@ -53,6 +53,7 @@ export default function GoogleDialog({ onClose }: { onClose: () => void }) {
   const [calsLoading, setCalsLoading] = useState(false)
   const [calsError, setCalsError] = useState('')
   const [calPrefs, setCalPrefs] = useState<GcalPrefs>(() => getCalendarPrefs())
+  const [togglingCal, setTogglingCal] = useState<string | null>(null)
   const [, tick] = useState(0)
 
   useEffect(() => {
@@ -81,8 +82,14 @@ export default function GoogleDialog({ onClose }: { onClose: () => void }) {
   }, [google.connected])
 
   async function onToggleCal(calId: string, enabled: boolean) {
-    const next = await toggleGoogleCalendar(calId, enabled)
-    setCalPrefs(next)
+    if (togglingCal) return
+    setTogglingCal(calId)
+    try {
+      const next = await toggleGoogleCalendar(calId, enabled)
+      setCalPrefs(next)
+    } finally {
+      setTogglingCal(null)
+    }
   }
 
   async function onChangeCalTopic(calId: string, topicId: string) {

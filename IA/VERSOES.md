@@ -8,6 +8,14 @@ Formato: a mudança mais recente fica no topo. Cada item diz o que mudou **para 
 
 (nada ainda)
 
+## 0.1.15 (2026-12-16)
+
+### Corrigido / Melhorado
+- **Sincronização do Google Agenda (padrões oficiais + fim do travamento)**:
+  - Desmarcar uma agenda em **Conta Google** agora limpa apenas as cópias locais sem enfileirar exclusões no Google, na Nuvem ou na Lixeira (corrige o travamento em `Sincronizando…` ao desativar/reativar agendas).
+  - Eventos sincronizados passam a ser gravados em **lote único por agenda** (`bulkPut`/`bulkDelete` em 1 transação), deixando o sync com múltiplas agendas muito mais rápido e sem travar a interface.
+  - Adicionados **retry com backoff exponencial** em `429`/`5xx`, recuperação limpa de `410 Gone`, limite seguro de paginação, enfileiramento de nova passada se o usuário alterar agendas durante um sync, atualização instantânea de tópico ao trocar a tag da agenda e **timeout de 20s** também no Cloud Sync (Supabase).
+
 ## 0.1.14 (2026-12-16)
 
 ### Novo
