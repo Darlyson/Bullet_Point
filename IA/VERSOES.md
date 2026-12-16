@@ -8,6 +8,14 @@ Formato: a mudança mais recente fica no topo. Cada item diz o que mudou **para 
 
 (nada ainda)
 
+## 0.1.16 (2026-12-16)
+
+### Corrigido
+- **Destravamento definitivo da sincronização (Google Agenda + Nuvem)**:
+  - Descarta automaticamente filas residuais de exclusão em massa deixadas pela v0.1.14 e impede o `push()` de enviar alterações ou `DELETE` para agendas desmarcadas.
+  - Adicionados timeouts na renovação de token do Google (15s no Rust) e na autenticação do Supabase (20s), garantindo que nenhum erro de rede segure o estado `Sincronizando…`.
+  - Diálogo **Conta Google** agora mostra explicitamente qual serviço está sincronizando (`Google Agenda`, `Nuvem` ou ambos).
+
 ## 0.1.15 (2026-12-16)
 
 ### Corrigido / Melhorado

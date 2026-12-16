@@ -89,6 +89,7 @@ async function authRequest(url: string, anonKey: string, path: string, body: unk
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(body),
+      signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(20_000) : undefined,
     })
   } catch (e) {
     throw new Error(`Sem conexão com o Supabase: ${e instanceof Error ? e.message : String(e)}`)

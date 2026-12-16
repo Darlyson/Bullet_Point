@@ -145,7 +145,13 @@ export default function GoogleDialog({ onClose }: { onClose: () => void }) {
               <div>
                 <strong>{accountEmail ?? 'Conta Google conectada'}</strong>
                 <div className="muted small">
-                  {isSyncing ? 'Sincronizando…' : `Sincronizado ${since(lastSync)}`}
+                  {google.syncing && cloud.syncing
+                    ? 'Sincronizando Google Agenda e Nuvem…'
+                    : google.syncing
+                      ? 'Sincronizando Google Agenda…'
+                      : cloud.syncing
+                        ? 'Sincronizando Nuvem…'
+                        : `Sincronizado ${since(lastSync)}`}
                 </div>
               </div>
             </div>

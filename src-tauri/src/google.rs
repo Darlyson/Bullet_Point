@@ -100,7 +100,11 @@ fn random_string(bytes: usize) -> Result<String, String> {
 }
 
 async fn post_token(form: &[(&str, &str)]) -> Result<TokenResponse, String> {
-  let res = reqwest::Client::new()
+  let client = reqwest::Client::builder()
+    .timeout(Duration::from_secs(15))
+    .build()
+    .map_err(|e| format!("Cliente HTTP: {e}"))?;
+  let res = client
     .post(TOKEN_URL)
     .form(form)
     .send()

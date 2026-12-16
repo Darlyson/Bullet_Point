@@ -1,7 +1,7 @@
 import { db, type Bullet } from '../db/db'
 import { addDays, toISODate, uid } from '../lib/date'
 import { runWithoutHistory } from '../lib/history'
-import { clearDeletesForCalendar, pendingDeletes, unqueueDelete, withoutTracking } from './track'
+import { clearAllDeletes, clearDeletesForCalendar, pendingDeletes, unqueueDelete, withoutTracking } from './track'
 import { withoutCloudTracking } from '../cloud/track'
 
 /**
@@ -554,20 +554,27 @@ const gone = (e: unknown) => e instanceof GoogleError && (e.status === 404 || e.
 
 async function push(api: GcalApi): Promise<number> {
   const prefs = loadCalendarPrefs()
+  const enabledSet = new Set(prefs.enabledIds)
   const readOnly = new Set(prefs.readOnlyIds ?? [])
   let sent = 0
 
-  for (const storedId of pendingDeletes()) {
-    const { calId, eventId } = splitLocalGcalId(storedId)
-    if (!readOnly.has(calId)) {
-      try {
-        await call(api, 'DELETE', `/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(eventId)}`)
-      } catch (e) {
-        if (!gone(e)) throw e
+  const deletes = pendingDeletes()
+  // Proteção contra fila corrompida em massa (ex.: resíduo de desmarcar agenda antes da v0.1.15)
+  if (deletes.length > 25) {
+    clearAllDeletes()
+  } else {
+    for (const storedId of deletes) {
+      const { calId, eventId } = splitLocalGcalId(storedId)
+      if (enabledSet.has(calId) && !readOnly.has(calId)) {
+        try {
+          await call(api, 'DELETE', `/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(eventId)}`)
+        } catch (e) {
+          if (!gone(e)) throw e
+        }
+        sent++
       }
-      sent++
+      unqueueDelete(storedId)
     }
-    unqueueDelete(storedId)
   }
 
   const oldest = addDays(toISODate(), -PAST_DAYS)
@@ -575,8 +582,8 @@ async function push(api: GcalApi): Promise<number> {
   for (const b of dirty) {
     let storedGcalId = b.gcalId
     const targetCalId = b.gcalCalendarId || (storedGcalId ? splitLocalGcalId(storedGcalId).calId : 'primary')
-    if (readOnly.has(targetCalId)) {
-      // Agenda somente leitura no Google: apenas limpa a flag local
+    if (!enabledSet.has(targetCalId) || readOnly.has(targetCalId)) {
+      // Agenda desmarcada ou somente leitura no Google: apenas limpa a flag local
       await db.bullets.update(b.id, { gcalDirty: false, gcalSync: uid() })
       continue
     }

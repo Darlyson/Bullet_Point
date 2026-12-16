@@ -32,6 +32,7 @@ export const clearDeletesForCalendar = (calId: string) => {
   const next = cur.filter((id) => (calId === 'primary' ? id.includes('::') : !id.startsWith(prefix)))
   if (next.length !== cur.length) localStorage.setItem(DELETES_KEY, JSON.stringify(next))
 }
+export const clearAllDeletes = () => localStorage.removeItem(DELETES_KEY)
 
 // Avisa o agendador (GoogleSync) que há algo para enviar.
 const listeners = new Set<() => void>()
